@@ -159,6 +159,19 @@ final class AppStore: ObservableObject {
         Haptics.tap()
     }
 
+    /// Перегенерировать последний ответ: тот же вопрос, новый ответ.
+    func regenerate() {
+        guard !isStreaming, let i = activeIndex else { return }
+        let msgs = chats[i].messages
+        guard let lastUser = msgs.last(where: { $0.role == .user }) else { return }
+        // срезаем всё после вопроса
+        if let cut = chats[i].messages.lastIndex(where: { $0.role == .user }) {
+            chats[i].messages.removeSubrange((cut + 1)..<chats[i].messages.count)
+        }
+        persistChats()
+        send(lastUser.text, isRetry: true)
+    }
+
     /// Повторить последний неудавшийся запрос: убираем пузырь с ошибкой
     /// и отправляем тот же текст заново.
     func retryLast() {
@@ -202,6 +215,7 @@ final class AppStore: ObservableObject {
     private func streamReply(replyAt position: (Int, Int)) async throws {
         // демо-режим: показываем, как это выглядит, без сети и ключа
         if demoMode || !settings.isConfigured {
+            self.patch(at: position) { $0.isDemo = true }
             let sample = Demo.text()
             var shown = ""
             for chunk in sample.chunked(into: 3) {

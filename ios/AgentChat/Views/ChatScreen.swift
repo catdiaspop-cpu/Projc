@@ -23,7 +23,9 @@ struct ChatScreen: View {
                                 MessageBubble(
                                     message: message,
                                     streaming: store.isStreaming && message.id == store.messages.last?.id,
-                                    onCopy: { UIPasteboard.general.string = message.text }
+                                    isLast: message.id == store.messages.last?.id && !store.isStreaming,
+                                    onCopy: { UIPasteboard.general.string = message.text },
+                                    onRegenerate: { store.regenerate() }
                                 )
                                 .id(message.id)
                             }

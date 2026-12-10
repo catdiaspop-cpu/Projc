@@ -108,7 +108,9 @@ struct ChipView: View {
 struct MessageBubble: View {
     let message: ChatMessage
     var streaming: Bool = false
+    var isLast: Bool = false
     let onCopy: () -> Void
+    var onRegenerate: () -> Void = {}
 
     var body: some View {
         VStack(alignment: message.role == .user ? .trailing : .leading, spacing: 6) {
@@ -157,7 +159,19 @@ struct MessageBubble: View {
                             .foregroundStyle(Theme.textMute)
                     }
                     .buttonStyle(.plain)
-                    if let model = message.model {
+                    if isLast && !message.isError {
+                        Button(action: onRegenerate) {
+                            Label("ещё раз", systemImage: "arrow.clockwise")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.textMute)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if message.isDemo {
+                        Text("демо · без сети")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textMute)
+                    } else if let model = message.model {
                         Text(model)
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(Theme.textMute)

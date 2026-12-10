@@ -10,6 +10,8 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var model: String?
     var createdAt = Date()
     var isError = false
+    /// ответ сгенерирован на устройстве, а не шлюзом
+    var isDemo = false
 
     var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
