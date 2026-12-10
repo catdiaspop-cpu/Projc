@@ -30,6 +30,12 @@ jobs:
         working-directory: ios
         run: xcodegen generate
 
+      - name: Ещё раз проверить исходники
+        working-directory: ios
+        run: |
+          echo "файлов Swift: $(find AgentChat -name '*.swift' | wc -l | tr -d ' ')"
+          ls AgentChat/Core AgentChat/Views | head -40
+
       - name: Собрать неподписанное приложение
         working-directory: ios
         run: |
@@ -87,10 +93,17 @@ jobs:
         run: |
           {
             echo "Прогон: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            echo '```'
-            grep -E "error:" build.log | sort -u | head -40 || true
-            echo '```'
-            tail -60 build.log || true
+            echo "sha: $GITHUB_SHA"
+            if [ -f build.log ]; then
+              echo '```'
+              grep -E "error:" build.log | sort -u | head -40 || true
+              echo '```'
+              tail -60 build.log || true
+            else
+              echo 'Сборка не начиналась: нет build.log.'
+              echo 'Обычно это значит, что macOS-раннер не выдался и прогон отменили.'
+              echo 'Действие: запустить workflow заново (Actions → Build iOS app → Re-run).'
+            fi
           } > /tmp/report.md
           gh issue create --title "CI: ошибка сборки iOS" --body-file /tmp/report.md || true
 
