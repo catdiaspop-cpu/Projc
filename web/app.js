@@ -10,7 +10,7 @@
     active: 'ac.active.v1',
   };
 
-  const DEFAULT_CFG = { base: 'https://agentrouter.org/v1', key: '', model: 'gpt-5.6-sol', system: '' };
+  const DEFAULT_CFG = { base: 'https://agentrouter.org/v1', key: '', model: 'gpt-6.2-astra', system: '' };
 
   const $ = (id) => document.getElementById(id);
   const el = {
@@ -696,28 +696,50 @@
     showDiag(lines);
   }
 
+  const KNOWN_MODELS = ['gpt-6.2-astra', 'gpt-6.2-sol', 'claude-opus-5', 'gemini-3.8-flash'];
+
+  function paintModels(ids, note) {
+    el.modelList.hidden = false;
+    el.modelList.innerHTML = '';
+    if (note) {
+      const n = document.createElement('div');
+      n.className = 'models-note';
+      n.textContent = note;
+      el.modelList.appendChild(n);
+    }
+    for (const id of ids) {
+      const b = document.createElement('button');
+      b.textContent = id;
+      if (id === el.fModel.value.trim()) b.classList.add('sel');
+      b.onclick = () => { el.fModel.value = id; el.modelList.hidden = true; };
+      el.modelList.appendChild(b);
+    }
+  }
+
   async function loadModels() {
     const base = el.fBase.value.trim().replace(/\/+$/, '');
     const key = el.fKey.value.trim();
-    if (!/^https?:\/\//i.test(base) || !key) { toast('Сначала Base URL и ключ'); return; }
+    if (!/^https?:\/\//i.test(base) || !key) { toast('Сначала Base URL и ключ'); loadModelsFallback(); return; }
     el.modelList.hidden = false;
-    el.modelList.innerHTML = '<button disabled>загрузка…</button>';
+    el.modelList.innerHTML = '<div class="models-note">запрашиваю список…</div>';
     try {
       const r = await fetch(base + '/models', { headers: { Authorization: 'Bearer ' + key } });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const j = await r.json();
       const ids = (j?.data || j?.models || []).map((m) => m.id || m.name).filter(Boolean);
-      if (!ids.length) throw new Error('пустой список');
-      el.modelList.innerHTML = '';
-      for (const id of ids.sort()) {
-        const b = document.createElement('button');
-        b.textContent = id;
-        b.onclick = () => { el.fModel.value = id; el.modelList.hidden = true; };
-        el.modelList.appendChild(b);
-      }
+      if (!ids.length) throw new Error('список пуст');
+      paintModels(ids.sort());
     } catch (e) {
-      el.modelList.innerHTML = '<button disabled>не удалось: ' + escapeHtml(String(e.message || e)) + '</button>';
+      const why = String(e.message || e);
+      // agentrouter часто не отдаёт список по правам — тогда показываем известные
+      paintModels(KNOWN_MODELS,
+        'шлюз не отдал список (' + why + ') — известные модели ниже, можно вписать свою');
     }
+  }
+
+  /** Когда ключа ещё нет: показать, что вообще бывает. */
+  function loadModelsFallback() {
+    paintModels(KNOWN_MODELS, 'это частые модели agentrouter — точный список появится после ввода ключа');
   }
 
   /* ── UI ────────────────────────────────────────────── */

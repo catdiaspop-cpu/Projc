@@ -1,5 +1,5 @@
 /* Офлайн-оболочка: кэшируем только статику. API-запросы не трогаем. */
-const CACHE = 'agent-chat-v2';
+const CACHE = 'agent-chat-v3';
 const ASSETS = [
   './',
   './index.html',
