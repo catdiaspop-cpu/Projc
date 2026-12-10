@@ -77,6 +77,26 @@ struct DrawerOverlay: View {
 
                 Spacer(minLength: 0)
 
+                if !store.messages.isEmpty {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            store.clearActive()
+                            close()
+                        }
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "erasable")
+                                .font(.system(size: 11))
+                            Text("Очистить этот чат")
+                                .font(.system(size: 12.5))
+                        }
+                        .foregroundStyle(Theme.textMute)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 14)
+                }
+
                 HStack(spacing: 6) {
                     Image(systemName: "info.circle")
                         .font(.system(size: 10))
