@@ -20,7 +20,7 @@ const AGY_BIN  = process.env.AGY_BIN || 'agy';
 let API_KEY = process.env.GEMINI_API_KEY || '';
 let BASE    = process.env.GOOGLE_GEMINI_BASE_URL || 'https://agentrouter.org';
 let TOKEN   = process.env.BRIDGE_TOKEN || '';
-let MODEL   = process.env.AGY_MODEL || 'gemini-4-neon';
+let MODEL   = process.env.AGY_MODEL || 'gemini-3.8-flash';
 const MODE     = process.env.AGY_MODE || 'accept-edits';
 const WORKDIR  = process.env.AGY_CWD || process.cwd();
 const TIMEOUT  = Number(process.env.AGY_TIMEOUT_MS || 600000);
@@ -63,6 +63,46 @@ function readBody(req) {
     req.on('end', () => resolve(data));
     req.on('error', reject);
   });
+}
+
+/** agy умеет только нативный Gemini-протокол.
+ *  Всё остальное (gpt-*, claude-*, deepseek-*) отдаём напрямую в шлюз:
+ *  из сервера запрос выглядит нормальным клиентом, без браузерных ограничений. */
+function isGeminiModel(name) {
+  return /gemini/i.test(String(name || ''));
+}
+
+async function pipeOpenAI(res, payload) {
+  const url = BASE.replace(/\/+$/, '') + '/v1/chat/completions';
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: 'Bearer ' + API_KEY,
+      'user-agent': 'agent-chat-bridge/0.2',
+      accept: payload.stream === false ? 'application/json' : 'text/event-stream',
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const headers = {
+    'content-type': r.headers.get('content-type') || 'application/json; charset=utf-8',
+    'cache-control': 'no-cache, no-transform',
+    'x-accel-buffering': 'no',
+    'access-control-allow-origin': '*',
+  };
+  res.writeHead(r.status, headers);
+
+  if (!r.body) {
+    res.end(await r.text().catch(() => ''));
+    return;
+  }
+  try {
+    for await (const chunk of r.body) res.write(chunk);
+  } catch (e) {
+    log('обрыв потока шлюза:', e.message);
+  }
+  res.end();
 }
 
 /* ── Сборка промпта из истории сообщений ──────────────────
@@ -277,6 +317,19 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (path === '/v1/models' && req.method === 'GET') {
+    // Если ключ уже есть — спрашиваем шлюз, что реально доступно этой группе.
+    if (API_KEY) {
+      try {
+        const r = await fetch(BASE.replace(/\/+$/, '') + '/v1/models', {
+          headers: { authorization: 'Bearer ' + API_KEY, 'user-agent': 'agent-chat-bridge/0.2' },
+        });
+        const j = await r.json().catch(() => null);
+        const data = (j?.data || []).map((m) => ({ id: m.id, object: 'model', owned_by: 'gateway' }));
+        if (data.length) return send(res, 200, { object: 'list', data });
+      } catch (e) {
+        log('список моделей шлюза недоступен:', e.message);
+      }
+    }
     return send(res, 200, {
       object: 'list',
       data: [{ id: MODEL, object: 'model', owned_by: 'agy-bridge' }],
@@ -312,10 +365,21 @@ const server = http.createServer(async (req, res) => {
     const messages = Array.isArray(payload.messages) ? payload.messages : [];
     if (!messages.length) return send(res, 400, { error: { message: 'Пустой messages' } });
 
+    const model = payload.model || MODEL;
+
+    // не-Gemini модели через агент не пойдут: у него только Gemini-протокол
+    if (!isGeminiModel(model)) {
+      log('проксирую в шлюз: model=' + model);
+      try {
+        return await pipeOpenAI(res, Object.assign({}, payload, { model }));
+      } catch (e) {
+        return send(res, 502, { error: { message: 'Шлюз недоступен: ' + (e.message || e) } });
+      }
+    }
+
     const prompt = buildPrompt(messages);
     const id = uid();
     const created = Math.floor(Date.now() / 1000);
-    const model = payload.model || MODEL;
     const wantStream = payload.stream !== false;
 
     const abort = new AbortController();
