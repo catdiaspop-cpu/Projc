@@ -24,7 +24,7 @@ struct SettingsScreen: View {
     /// Значение настройки, которое пишется в store только при изменении.
     /// Прямая привязка к store.settings в SwiftUI перерисовывала весь экран
     /// на каждое событие — это и ощущалось как лаги.
-    private func binding<T>(_ key: WritableKeyPath<Settings, T>) -> Binding<T> {
+    private func binding<T: Equatable>(_ key: WritableKeyPath<Settings, T>) -> Binding<T> {
         Binding(
             get: { store.settings[keyPath: key] },
             set: { value in
@@ -34,6 +34,16 @@ struct SettingsScreen: View {
                 store.settings = next
             }
         )
+    }
+
+    /// Сравнение адресов без путаницы с /v1 на конце.
+    private func sameAddress(_ left: String, _ right: String) -> Bool {
+        func norm(_ raw: String) -> String {
+            var text = raw.trimmingCharacters(in: .whitespaces).trimmedTrailingSlashes
+            if text.hasSuffix("/v1") { text.removeLast(3) }
+            return text.trimmedTrailingSlashes.lowercased()
+        }
+        return norm(left) == norm(right)
     }
 
     /// Что подставлять в Base URL: живой кодспейс важнее того, что введено руками.
@@ -65,8 +75,7 @@ struct SettingsScreen: View {
             }
             .buttonStyle(.plain)
 
-            if store.settings.baseURL.trimmedTrailingSlashes + "/v1" != address
-                && store.settings.baseURL.trimmedTrailingSlashes != address {
+            if !sameAddress(store.settings.baseURL, address) {
                 Button {
                     applyBridgeAddress(address.trimmedTrailingSlashes.replacingOccurrences(of: "/v1", with: ""))
                     cloudNote = "Base URL переключён на мост — запросы пойдут через него."
