@@ -380,7 +380,13 @@
       return 'Не удалось соединиться со шлюзом.\n\nВозможные причины: неверный Base URL, шлюз блокирует запросы из браузера (CORS) или сеть недоступна. Проверь адрес на экране настроек и нажми «Проверить OpenAI-роут».';
     }
     if (m.includes('401') || m.includes('unauthorized') || m.includes('invalid api key')) {
-      return '401 — ключ не принят.\n\nПроверь, что скопировал токен целиком и он ещё активен в консоли.';
+      return '401 — шлюз не принял запрос.\n\n' +
+        'Но чат ходит прямо из браузера, поэтому 401 бывает по трём разным причинам:\n\n' +
+        '1. Ключ реально неверный или отозван.\n' +
+        '2. Шлюз требует заголовок, который браузер не может отправить (Cloudflare/anti-bot) ' +
+        '— тогда curl работает, а браузер нет.\n' +
+        '3. Шлюз не пускает запросы без browser-подписи и отвечает 401 вместо CORS-ошибки.\n\n' +
+        'Открой настройки → «Диагностика 401»: она покажет, что именно ответил сервер.';
     }
     if (m.includes('403')) return '403 — доступ запрещён. Возможен запрет по региону или группе аккаунта.';
     if (m.includes('404')) return '404 — путь не найден.\n\nСкорее всего, в Base URL лишний или недостающий сегмент. Для agentrouter нужен `https://agentrouter.org/v1`.';
@@ -584,6 +590,94 @@
     }
   }
 
+  /** Углублённая диагностика 401: смотрим тело ответа, заголовки CORS
+   *  и повторяем запрос без ключа — это разделяет «ключ плохой» и
+   *  «шлюз блокирует браузер». */
+  async function diagnose401() {
+    const base = (el.fBase.value.trim() || '').replace(/\/+$/, '');
+    const key = el.fKey.value.trim();
+    const model = el.fModel.value.trim();
+    const lines = [];
+
+    if (!/^https?:\/\//i.test(base)) { showDiag([{ kind: 'err', text: '✗ Base URL должен начинаться с http(s)://' }]); return; }
+    lines.push({ text: 'Base URL: ' + base });
+    lines.push({ text: 'Ключ: ' + (key ? key.slice(0, 7) + '…' + key.slice(-4) + ' (' + key.length + ' симв.)' : 'не задан') });
+    lines.push({ text: '' });
+
+    const call = async (withKey, path = '/chat/completions', body = null) => {
+      const headers = { 'Content-Type': 'application/json' };
+      if (withKey) headers.Authorization = 'Bearer ' + key;
+      const res = await fetch(base + path, {
+        method: body ? 'POST' : 'GET',
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const text = await res.text();
+      return { res, text };
+    };
+
+    // шаг 1: с ключом
+    try {
+      const { res, text } = await call(true, '/chat/completions', {
+        model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 8,
+      });
+      lines.push({
+        kind: res.ok ? 'ok' : 'err',
+        text: `1) с ключом → HTTP ${res.status}` + (res.ok ? ' ✓' : ''),
+      });
+      if (!res.ok) lines.push({ text: '   тело: ' + text.slice(0, 300) });
+      lines.push({
+        text: '   CORS: ' + (res.headers.get('access-control-allow-origin') || 'заголовка нет'),
+      });
+      lines.push({ text: '   server: ' + (res.headers.get('server') || '—') });
+    } catch (e) {
+      lines.push({ kind: 'err', text: '1) с ключом → запрос не ушёл: ' + (e.message || e) });
+      lines.push({ kind: 'warn', text: '   Это CORS/сеть: браузер не получил ответа вообще.' });
+    }
+
+    // шаг 2: без ключа — отличаем «нет авторизации» от «ключ плохой»
+    lines.push({ text: '' });
+    try {
+      const { res, text } = await call(false, '/chat/completions', {
+        model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 8,
+      });
+      const same = res.status === 401;
+      lines.push({
+        kind: same ? 'warn' : 'ok',
+        text: `2) без ключа → HTTP ${res.status}`,
+      });
+      if (!same) lines.push({ text: '   тело: ' + text.slice(0, 200) });
+      lines.push({
+        text: same
+          ? '   Одинаковый 401 с ключом и без → шлюз не читает наш заголовок Authorization. Дело не в ключе.'
+          : '   Ответ отличается → ключ доходит, проблема именно в самом ключе или его правах.',
+      });
+    } catch (e) {
+      lines.push({ kind: 'err', text: '2) без ключа → запрос не ушёл: ' + (e.message || e) });
+    }
+
+    // шаг 3: OPTIONS-префлайт
+    lines.push({ text: '' });
+    try {
+      await fetch(base + '/chat/completions', {
+        method: 'OPTIONS',
+        headers: { 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'authorization,content-type' },
+      });
+      lines.push({ text: '3) preflight OPTIONS выполнен' });
+    } catch (e) {
+      lines.push({ kind: 'warn', text: '3) preflight не удался: ' + (e.message || e) });
+    }
+
+    lines.push({ text: '' });
+    lines.push({
+      kind: 'warn',
+      text: 'Если шаг 1 не даёт ответа, а curl с тем же ключом работает — ' +
+        'шлюз не поддерживает браузерные запросы. Лечится только серверным прокси.',
+    });
+
+    showDiag(lines);
+  }
+
   async function loadModels() {
     const base = el.fBase.value.trim().replace(/\/+$/, '');
     const key = el.fKey.value.trim();
@@ -627,12 +721,15 @@
     el.scrim.hidden = false;
     el.diag.hidden = true;
     el.modelList.hidden = true;
+    $('notice401').hidden = !had401();
   }
   function closeSettings() {
     el.settings.classList.remove('open');
     el.settings.setAttribute('aria-hidden', 'true');
     if (!el.drawer.classList.contains('open')) el.scrim.hidden = true;
   }
+  const had401 = () => state.sessions.some((s) => s.messages.some((m) => String(m.content || '').startsWith('401')));
+
   function saveSettings() {
     state.cfg = {
       base: el.fBase.value.trim() || DEFAULT_CFG.base,
@@ -678,6 +775,7 @@
   $('btnModels').onclick = loadModels;
   $('btnProbeOpenAI').onclick = probeOpenAI;
   $('btnProbeGemini').onclick = probeGemini;
+  $('btnDiag401').onclick = diagnose401;
   $('btnEye').onclick = () => {
     const p = el.fKey.type === 'password';
     el.fKey.type = p ? 'text' : 'password';

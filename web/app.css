@@ -17,7 +17,7 @@
   --err:#f87171;
   --radius:18px;
   --radius-sm:12px;
-  --topbar-h:58px;
+  --topbar-h:52px;
   --safe-t:env(safe-area-inset-top,0px);
   --safe-b:env(safe-area-inset-bottom,0px);
   --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
@@ -28,7 +28,7 @@
 html,body{height:100%}
 body{
   margin:0;background:var(--bg);color:var(--text);font-family:var(--font);
-  font-size:16px;line-height:1.5;overscroll-behavior-y:none;
+  font-size:15px;line-height:1.45;overscroll-behavior-y:none;
   display:flex;flex-direction:column;height:100vh;height:var(--vvh,100dvh);overflow:hidden;
 }
 button{font-family:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
@@ -66,33 +66,33 @@ code{font-family:var(--mono);font-size:.9em;background:#1a2230;padding:.1em .35e
 /* ── Лента ──────────────────────────────────────────────── */
 .chat{
   flex:1 1 auto;overflow-y:auto;-webkit-overflow-scrolling:touch;
-  padding:8px 14px 24px;scroll-behavior:smooth;
+  padding:6px 12px 16px;scroll-behavior:smooth;
 }
-.hero{padding:26px 4px 6px;text-align:center;animation:fade .4s ease}
+.hero{padding:18px 4px 4px;text-align:center;animation:fade .4s ease}
 .hero.hide{display:none}
-.logo{width:64px;height:64px;margin:0 auto 14px;display:grid;place-items:center;
+.logo{width:52px;height:52px;margin:0 auto 10px;display:grid;place-items:center;
   border-radius:20px;background:radial-gradient(circle at 30% 20%,#1a2437,#0d1117);
   border:1px solid var(--line)}
-.logo svg{width:40px;height:40px;stroke:none}
-.hero h1{font-size:26px;line-height:1.2;margin:0 0 8px;letter-spacing:-.02em;font-weight:700}
-.hero-sub{margin:0 auto;max-width:300px;color:var(--text-dim);font-size:14px}
-.chips{display:flex;gap:8px;overflow-x:auto;padding:20px 2px 4px;scrollbar-width:none;
+.logo svg{width:32px;height:32px;stroke:none}
+.hero h1{font-size:21px;line-height:1.2;margin:0 0 6px;letter-spacing:-.02em;font-weight:700}
+.hero-sub{margin:0 auto;max-width:290px;color:var(--text-dim);font-size:13px}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:14px 2px 2px;scrollbar-width:none;
   justify-content:flex-start;-webkit-overflow-scrolling:touch}
 .chips::-webkit-scrollbar{display:none}
 .chip{
-  flex:0 0 auto;padding:9px 14px;border-radius:999px;border:1px solid var(--line);
+  flex:0 0 auto;padding:7px 12px;border-radius:999px;border:1px solid var(--line);
   background:var(--panel);color:var(--text-dim);font-size:13.5px;white-space:nowrap;
 }
 .chip:active{background:var(--panel-2);color:var(--text)}
 
-.messages{display:flex;flex-direction:column;gap:16px;padding-top:10px}
+.messages{display:flex;flex-direction:column;gap:12px;padding-top:8px}
 .messages:empty{display:none}
 
 /* ── Сообщения ──────────────────────────────────────────── */
 .msg{display:flex;flex-direction:column;gap:6px;max-width:100%;animation:rise .22s ease}
 .msg.user{align-items:flex-end}
 .bubble{
-  border-radius:var(--radius);padding:11px 14px;font-size:15.5px;line-height:1.55;
+  border-radius:16px;padding:9px 12px;font-size:14.5px;line-height:1.5;
   overflow-wrap:anywhere;white-space:pre-wrap;max-width:88%;
 }
 .msg.user .bubble{background:linear-gradient(180deg,#243049,#1c2537);border:1px solid #2c3a52;
@@ -135,23 +135,23 @@ code{font-family:var(--mono);font-size:.9em;background:#1a2230;padding:.1em .35e
 
 /* ── Композер ───────────────────────────────────────────── */
 .composer-wrap{
-  flex:0 0 auto;padding:8px 12px calc(10px + var(--safe-b));
+  flex:0 0 auto;padding:6px 10px calc(8px + var(--safe-b));
   background:linear-gradient(180deg,rgba(7,9,13,0),rgba(7,9,13,.9) 22%);
   border-top:1px solid var(--line-soft);
 }
 .composer{
   display:flex;align-items:flex-end;gap:8px;background:var(--panel);
-  border:1px solid var(--line);border-radius:22px;padding:6px 6px 6px 14px;
+  border:1px solid var(--line);border-radius:20px;padding:4px 4px 4px 12px;
   transition:border-color .18s,box-shadow .18s;
 }
 .composer:focus-within{border-color:#2f4463;box-shadow:0 0 0 3px rgba(91,140,255,.1)}
 #input{
   flex:1 1 auto;border:0;background:none;outline:none;resize:none;
-  padding:8px 0;max-height:132px;line-height:1.45;font-size:16px;
+  padding:7px 0;max-height:120px;line-height:1.4;font-size:16px;
 }
 #input::placeholder{color:var(--text-mute)}
 .send,.stop{
-  width:38px;height:38px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;
+  width:36px;height:36px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;
   background:var(--accent-grad);color:#fff;transition:opacity .15s,transform .1s;
 }
 .send:disabled{opacity:.35}
@@ -159,7 +159,7 @@ code{font-family:var(--mono);font-size:.9em;background:#1a2230;padding:.1em .35e
 .send svg,.stop svg{width:19px;height:19px;stroke-width:2.2}
 .stop{background:#2a3341;color:var(--text)}
 .stop svg{fill:currentColor;stroke:none}
-.hint{text-align:center;font-size:11px;color:var(--text-mute);padding-top:7px}
+.hint{text-align:center;font-size:10.5px;color:var(--text-mute);padding-top:5px}
 .hint.warn{color:var(--warn)}
 
 /* ── Дровер ─────────────────────────────────────────────── */

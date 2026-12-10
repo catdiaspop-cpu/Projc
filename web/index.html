@@ -140,11 +140,18 @@
     </label>
 
     <div class="probes">
-      <button type="button" class="btn ghost" id="btnProbeOpenAI">Проверить OpenAI-роут</button>
-      <button type="button" class="btn ghost" id="btnProbeGemini">Проверить Gemini-роут</button>
+      <button type="button" class="btn ghost" id="btnProbeOpenAI">OpenAI-роут</button>
+      <button type="button" class="btn ghost" id="btnProbeGemini">Gemini-роут</button>
+      <button type="button" class="btn ghost" id="btnDiag401">Диагностика 401</button>
     </div>
 
     <pre class="diag" id="diag" hidden></pre>
+
+    <div class="notice" id="notice401" hidden>
+      <b>Про 401.</b> Если везде 401, но тот же ключ работает из терминала — дело не в ключе:
+      шлюз не принимает запросы прямо из браузера. Жми «Диагностика 401», она покажет причину.
+      Лечится серверным прокси — он появится на следующем этапе.
+    </div>
 
     <div class="notice">
       Ключ хранится в <code>localStorage</code> этого браузера и отправляется напрямую в твой шлюз.
