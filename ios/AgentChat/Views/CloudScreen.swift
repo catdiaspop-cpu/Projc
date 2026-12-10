@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // ─────────────────────────────────────────────────────────────
 //  Экран «Codex в облаке»: вход по коду, репозиторий, запуск.
@@ -15,6 +16,7 @@ struct CloudScreen: View {
     @State private var tokenField = ""
     @State private var revealToken = false
     @State private var showAdvanced = false
+    @State private var showSetup = false
 
     var body: some View {
         NavigationStack {
@@ -119,72 +121,52 @@ struct CloudScreen: View {
                 }
 
             default:
-                Button {
-                    Haptics.tap()
-                    cloud.signIn()
-                } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: "arrow.triangle.branch")
-                            .font(.system(size: 15, weight: .semibold))
-                        Text("Войти через GitHub")
-                    }
-                }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(!cloud.canUseDeviceFlow)
-
-                if !cloud.canUseDeviceFlow {
-                    // без client_id кнопка не сработает — объясняем и решаем здесь же
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Осталось одно поле: client_id приложения")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(Theme.amber)
-                        Text("GitHub не выдаёт токен незнакомому приложению, поэтому у любого входа «через GitHub» есть зарегистрированный client_id. Это не токен и не секрет — можно вписать прямо здесь, пересобирать не нужно.")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Theme.textMute)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        TextField("Ov23li…", text: $cloud.clientIDField)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .field()
-
-                        HStack(spacing: 10) {
-                            Button {
-                                cloud.saveClientID(cloud.clientIDField)
-                                Haptics.success()
-                            } label: {
-                                Text("Сохранить")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(Theme.accent)
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                openURL(URL(string: "https://github.com/settings/applications/new")!)
-                            } label: {
-                                Text("Создать приложение")
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(Theme.textMute)
-                            }
-                            .buttonStyle(.plain)
+                // Кнопка никогда не бывает мёртвой: если client_id нет —
+                // она ведёт к его получению, а не молча ничего не делает.
+                if cloud.canUseDeviceFlow {
+                    Button {
+                        Haptics.tap()
+                        cloud.signIn()
+                    } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 15, weight: .semibold))
+                            Text("Войти через GitHub")
                         }
-
-                        Text("При создании включи «Enable Device Flow». Остальное — любое.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.textMute)
                     }
-                    .padding(12)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Theme.amber.opacity(0.07))
-                    )
+                    .buttonStyle(PrimaryButtonStyle())
+                } else {
+                    Button {
+                        Haptics.tap()
+                        withAnimation(.easeOut(duration: 0.2)) { showSetup = true }
+                    } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 15, weight: .semibold))
+                            Text("Настроить вход через GitHub")
+                        }
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
                 }
+
+                Text(cloud.canUseDeviceFlow
+                     ? "Откроется страница GitHub — подтверди вход, остальное приложение сделает само."
+                     : "Один шаг: GitHub должен узнать приложение, от имени которого мы просим вход. Это 30 секунд.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.textMute)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if showSetup && !cloud.canUseDeviceFlow {
+                    setupCard
+                }
+
+                Divider().overlay(Theme.strokeSoft)
 
                 Button {
                     withAnimation(.easeOut(duration: 0.2)) { showAdvanced.toggle() }
                 } label: {
                     HStack(spacing: 5) {
-                        Text("Дополнительно")
+                        Text("Войти по токену")
                             .font(.system(size: 12))
                         Image(systemName: showAdvanced ? "chevron.up" : "chevron.down")
                             .font(.system(size: 9, weight: .bold))
@@ -194,7 +176,7 @@ struct CloudScreen: View {
                 .buttonStyle(.plain)
 
                 if showAdvanced {
-                    advancedSection
+                    tokenSection
                 }
             }
         }
@@ -202,26 +184,111 @@ struct CloudScreen: View {
         .glassPanel()
     }
 
-    // ── «Дополнительно»: client_id и вход по токену ─────────
-    private var advancedSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if cloud.canUseDeviceFlow {
-                Button {
-                    openURL(URL(string: "https://github.com/settings/applications/new")!)
-                } label: {
-                    Text(cloud.isBundledClientID ? "Сменить client_id" : "Задать другой client_id")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.textMute)
-                }
-                .buttonStyle(.plain)
+    // ── Получение client_id: три шага, каждый кликабелен ────
+    private var setupCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Как получить client_id")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.text)
 
-                TextField("client_id", text: $cloud.clientIDField)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .field()
-                    .onSubmit { cloud.saveClientID(cloud.clientIDField) }
+            VStack(alignment: .leading, spacing: 10) {
+                stepRow(1, "Открой GitHub → Developer settings → OAuth Apps") {
+                    openURL(URL(string: "https://github.com/settings/applications/new")!)
+                }
+                stepRow(2, "Включи «Enable Device Flow», сохрани — и скопируй Client ID") {
+                    openURL(URL(string: "https://github.com/settings/developers")!)
+                }
+
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Text("3")
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .frame(width: 18, height: 18)
+                            .background(Circle().fill(Theme.accent))
+                        Text("Вставь сюда и нажми «Сохранить»")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Theme.textDim)
+                    }
+
+                    TextField("Ov23li…", text: $cloud.clientIDField)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .field()
+
+                    HStack(spacing: 10) {
+                        Button {
+                            cloud.saveClientID(cloud.clientIDField)
+                            Haptics.success()
+                            withAnimation { showSetup = false }
+                        } label: {
+                            Text("Сохранить")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(Theme.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(cloud.clientIDField.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                        Button {
+                            if let clip = UIPasteboard.general.string,
+                               clip.count > 10, !clip.contains(" ") {
+                                cloud.clientIDField = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+                                cloud.saveClientID(cloud.clientIDField)
+                                Haptics.success()
+                                withAnimation { showSetup = false }
+                            }
+                        } label: {
+                            Text("Вставить из буфера")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(Theme.textMute)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
 
+            Text("Это не токен и не секрет: client_id лишь говорит GitHub, какое приложение просит вход. Хранить его можно открыто.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Theme.textMute)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(13)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Theme.accent.opacity(0.07))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Theme.accent.opacity(0.22), lineWidth: 1)
+                )
+        )
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    private func stepRow(_ number: Int, _ text: String, action: @escaping () -> Void) -> some View {
+        Button(action: { Haptics.tap(); action() }) {
+            HStack(alignment: .top, spacing: 8) {
+                Text("\(number)")
+                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .frame(width: 18, height: 18)
+                    .background(Circle().fill(Theme.accent))
+                Text(text)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.textDim)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Theme.textMute)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    // ── Вход по токену ──────────────────────────────────────
+    private var tokenSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Group {
                     if revealToken {
@@ -258,7 +325,7 @@ struct CloudScreen: View {
                         _ = await cloud.signInWithToken(tokenField)
                     }
                 } label: {
-                    Text("Войти по токену")
+                    Text(cloud.busy ? "Проверяю…" : "Войти")
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(Theme.accent)
                 }
@@ -268,20 +335,18 @@ struct CloudScreen: View {
                 Button {
                     openURL(GitHub.newTokenURL)
                 } label: {
-                    Text("Где взять токен")
+                    Text("Открыть создание токена")
                         .font(.system(size: 12.5))
                         .foregroundStyle(Theme.textMute)
                 }
                 .buttonStyle(.plain)
             }
 
-            Text("Токен нужен редко: codespace и scopes `codespace`, `repo`. Для GitHub App вместо classic-токена нужен свой client_id выше.")
+            Text("Ссылка уже отмечает нужные scopes (codespace, repo) — жми Generate token и вернись сюда. Без GitHub-приложения: подходит для быстрой проверки.")
                 .font(.system(size: 10.5))
                 .foregroundStyle(Theme.textMute)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.top, 2)
-        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
     // ── Вошли ───────────────────────────────────────────────
