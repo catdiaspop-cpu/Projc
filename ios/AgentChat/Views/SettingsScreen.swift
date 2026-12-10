@@ -47,6 +47,22 @@ struct SettingsScreen: View {
                     .foregroundStyle(Theme.accent)
             }
             .buttonStyle(.plain)
+
+            if store.settings.baseURL.trimmedTrailingSlashes + "/v1" != address
+                && store.settings.baseURL.trimmedTrailingSlashes != address {
+                Button {
+                    applyBridgeAddress(address.trimmedTrailingSlashes.replacingOccurrences(of: "/v1", with: ""))
+                    cloudNote = "Base URL переключён на мост — запросы пойдут через него."
+                } label: {
+                    Text("Подставить")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Theme.accent))
+                }
+                .buttonStyle(.plain)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
