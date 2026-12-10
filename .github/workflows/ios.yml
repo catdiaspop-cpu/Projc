@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 jobs:
   build:
@@ -79,6 +80,22 @@ jobs:
                  --notes "Неподписанный .ipa из последней сборки. Скачать на iPhone, открыть в утилите сайдлоада, подписать своим сертификатом."
           gh release upload ios-latest AgentChat.ipa --clobber
           echo "https://github.com/${{ github.repository }}/releases/download/ios-latest/AgentChat.ipa"
+
+      # отчёт об ошибке уходит в issue: логи прогонов не всегда доступны снаружи
+      - name: Отчёт об ошибке
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: ios
+        run: |
+          {
+            echo "Прогон: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo '```'
+            grep -E "error:" build.log | sort -u | head -40 || true
+            echo '```'
+            tail -60 build.log || true
+          } > /tmp/report.md
+          gh issue create --title "CI: ошибка сборки iOS" --body-file /tmp/report.md || true
 
       - uses: actions/upload-artifact@v4
         with:
