@@ -536,6 +536,32 @@ const server = http.createServer(async (req, res) => {
 
   /* Самоуничтожение: даже если в приложении что-то сломалось, окружение можно
      удалить отсюда. Токен читаем из окружения Codespaces — руками не нужен. */
+  /* Диагностика для приложения: видно, что с мостом, не открывая терминал. */
+  if (path === '/api/diag' && req.method === 'GET') {
+    const fs = await import('node:fs');
+    const pathMod = await import('node:path');
+    const here = pathMod.dirname(new URL(import.meta.url).pathname);
+    const tail = (file, lines) => {
+      try {
+        const text = fs.readFileSync(pathMod.join(here, file), 'utf8');
+        return text.split('\n').slice(-lines).join('\n');
+      } catch { return ''; }
+    };
+    return send(res, 200, {
+      bridge: 'agent-chat',
+      node: process.version,
+      uptime: Math.round(process.uptime()),
+      port: PORT,
+      driver: DRIVER || 'auto',
+      codex: _codexCache === null ? 'не проверялся' : (_codexCache ? 'есть' : 'нет'),
+      configured: Boolean(API_KEY),
+      owner: OWNER || 'неизвестен',
+      codespace: process.env.CODESPACE_NAME || '',
+      bridgeLog: tail('bridge.log', 40),
+      bootstrapLog: tail('bootstrap.log', 25),
+    });
+  }
+
   if (path === '/api/delete' && req.method === 'GET') {
     // без токена — только страница с кнопкой, ничего не удаляем
     const name = process.env.CODESPACE_NAME || process.env.GITHUB_CODESPACE_NAME || '?';
@@ -610,6 +636,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (typeof body.key === 'string' && body.key.trim()) API_KEY = body.key.trim();
+    // запрос только с моделью — законный: приложение настраивает окружение
     if (typeof body.model === 'string' && body.model.trim()) {
       MODEL = body.model.trim();
       if (await codexAvailable()) { try { await writeCodexConfig(MODEL); } catch (e) { log('config.toml: ' + e.message); } }
@@ -761,6 +788,12 @@ async function handleAuthed(req, res, path) {
       else driver = 'passthrough';
     }
 
+    // Если codex выбрали, а его нет — не падаем: идём в шлюз напрямую.
+    if (driver === 'codex' && !(await codexAvailable())) {
+      log('codex выбран, но не установлен — иду прямо в шлюз');
+      driver = 'passthrough';
+    }
+
     if (driver === 'codex') {
       log('исполняю через codex CLI: model=' + model);
       try {
@@ -852,6 +885,20 @@ async function handleAuthed(req, res, path) {
 }
 
 /* ── запуск ─────────────────────────────────────────────── */
+if (process.argv.includes('--diag')) {
+  await loadEnvFile();
+  console.log(JSON.stringify({
+    node: process.version,
+    driver: DRIVER || 'auto',
+    codex: await codexAvailable(),
+    configured: Boolean(API_KEY),
+    owner: OWNER || 'неизвестен',
+    model: MODEL,
+    base: BASE,
+    port: PORT,
+  }, null, 2));
+  process.exit(0);
+}
 if (await loadEnvFile()) log('ключ шлюза из .env подхвачен');
 if (API_KEY && (await codexAvailable())) {
   try { await writeCodexConfig(MODEL); } catch (e) { log('config.toml: ' + e.message); }

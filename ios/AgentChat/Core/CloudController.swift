@@ -37,6 +37,8 @@ final class CloudController: ObservableObject {
     @Published private(set) var log: [String] = []
     /// Все codespace аккаунта: видно, что накопилось, и можно удалить лишние.
     @Published private(set) var all: [Codespace] = []
+    /// Последняя причина отказа — показывается в настройках рядом с кнопкой.
+    @Published var lastError: String?
 
     private var pollTask: Task<Void, Never>?
     /// Номер текущей попытки подъёма. Запоздалое сообщение о шаге от прошлой
@@ -194,6 +196,11 @@ final class CloudController: ObservableObject {
         }
     }
 
+    /// Одна последняя пометка вместо растущего списка.
+    private func logLast(_ line: String) {
+        log = [line]
+    }
+
     /// Одна строка о том, что нашлось: сколько всего окружений и какое выбрано.
     private func logStatus() {
         guard !all.isEmpty else { log = ["окружений нет"]; return }
@@ -208,18 +215,22 @@ final class CloudController: ObservableObject {
     /// сразу подхватываем следующее, чтобы не остаться с мёртвым адресом.
     @discardableResult
     func remove(name: String) async -> Bool {
-        guard isSignedIn else { return false }
+        if let why = deleteProblem(name) { lastError = why; return false }
         busy = true
         defer { busy = false }
+        let wasCurrent = codespace?.name == name
         do {
-            try await GitHubCodespaces.delete(token: token, name: name)
+            let gone = try await GitHubCodespaces.deleteAndWait(token: token, name: name)
+            if !gone {
+                lastError = "GitHub принял запрос, но окружение \(name) всё ещё в списке. Обычно помогает повторить через полминуты."
+                return false
+            }
             Haptics.success()
         } catch {
-            phase = .failed(Self.explain(error))
+            lastError = Self.explain(error)
             Haptics.error()
             return false
         }
-        let wasCurrent = codespace?.name == name
         await refreshCodespaces()
         if wasCurrent {
             health = nil
@@ -229,15 +240,37 @@ final class CloudController: ObservableObject {
         return true
     }
 
+    /// Чего не хватает для удаления. Говорим это ДО запроса: иначе кнопка
+    /// молчит, а человек не понимает почему.
+    private func deleteProblem(_ name: String) -> String? {
+        if !isSignedIn { return "Сначала войди через GitHub — без токена удалять нечем." }
+        if token.count < 20 { return "Токен GitHub не сохранён целиком — выйди и войди заново." }
+        if !name.contains("-") || name.count < 6 {
+            return "Имя окружения выглядит неверно: \(name)."
+        }
+        return nil
+    }
+
     /// Снести всё лишнее у этого репозитория и оставить одно рабочее.
     func removeAllForRepo() async -> Int {
-        guard isSignedIn else { return 0 }
-        let target = repoFullName.lowercased()
-        let victims = all.filter { ($0.repository ?? "").lowercased() == target }
-        var removed = 0
-        for item in victims {
-            if (try? await GitHubCodespaces.delete(token: token, name: item.name)) != nil { removed += 1 }
+        guard isSignedIn else {
+            lastError = "Сначала войди через GitHub."
+            return 0
         }
+        let target = repoFullName.lowercased()
+        let victims = all.isEmpty ? (try? await GitHubCodespaces.list(token: token)) ?? [] : all
+        let mine = victims.filter { ($0.repository ?? "").lowercased() == target }
+        var removed = 0
+        var problems: [String] = []
+        for item in mine {
+            do {
+                _ = try await GitHubCodespaces.deleteAndWait(token: token, name: item.name)
+                removed += 1
+            } catch {
+                problems.append("\(item.name): \(Self.explain(error))")
+            }
+        }
+        lastError = problems.isEmpty ? nil : problems.joined(separator: "\n")
         codespace = nil
         health = nil
         needsRebuild = false
@@ -254,12 +287,13 @@ final class CloudController: ObservableObject {
         guard let address = await bootBridge(recreate: recreate) else { return nil }
         guard let base = URL(string: address) else { return address }
         let key = apiKey.trimmingCharacters(in: .whitespaces)
-        guard !key.isEmpty else { return address }
         do {
+            // Ключ не обязателен: без него мост просто останется с тем,
+            // что уже лежит в его .env. Модель передаём всегда.
             try await GitHubCodespaces.configure(token: token, baseURL: base, key: key, model: model)
-            log.append("ключ передан мосту")
+            logLast(key.isEmpty ? "мост принял модель" : "ключ передан мосту")
         } catch {
-            log.append("мост не принял ключ: \(Self.explain(error))")
+            logLast("мост не принял настройки: \(Self.explain(error))")
         }
         return address
     }
@@ -369,6 +403,51 @@ final class CloudController: ObservableObject {
             return "Мост ответил HTTP \(code)."
         case .unreachable:
             return "Адрес не открывается. Проверь интернет и что codespace в состоянии «работает»."
+        }
+    }
+
+    /// Полная картина с моста: логи старта видно прямо в настройках,
+    /// без захода в терминал Codespaces.
+    @Published private(set) var diagnostic: String?
+    @Published private(set) var diagnosing = false
+
+    func runDiagnostics() async {
+        guard let base = bridgeURL else {
+            diagnostic = "Адреса моста ещё нет: сначала подними окружение."
+            return
+        }
+        diagnosing = true
+        defer { diagnosing = false }
+        var request = URLRequest(url: base.appendingPathComponent("api/diag"))
+        request.timeoutInterval = 20
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                diagnostic = code == 401
+                    ? "401: диагностика не пустила. Войди через GitHub заново."
+                    : "Диагностика недоступна: HTTP \(code).\n\nЗначит, по адресу отвечает не мост — окружение надо пересоздать."
+                return
+            }
+            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                diagnostic = "Мост ответил не JSON — это не наше окружение."
+                return
+            }
+            var lines: [String] = []
+            lines.append("мост: \(json["bridge"] as? String ?? "?") · node \(json["node"] as? String ?? "?")")
+            lines.append("драйвер: \(json["driver"] as? String ?? "?") · codex: \(json["codex"] as? String ?? "?")")
+            lines.append("ключ шлюза: \((json["configured"] as? Bool ?? false) ? "есть" : "нет")")
+            lines.append("владелец: \(json["owner"] as? String ?? "?")")
+            if let log = json["bootstrapLog"] as? String, !log.isEmpty {
+                lines.append("\n— старт окружения —\n" + String(log.suffix(1200)))
+            }
+            if let log = json["bridgeLog"] as? String, !log.isEmpty {
+                lines.append("\n— лог моста —\n" + String(log.suffix(1200)))
+            }
+            diagnostic = lines.joined(separator: "\n")
+        } catch {
+            diagnostic = "Мост недоступен: \(Self.explain(error))"
         }
     }
 

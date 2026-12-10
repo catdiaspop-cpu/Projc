@@ -54,6 +54,7 @@ final class AppStore: ObservableObject {
         }
         loaded.apiKey = Keychain.get(Keys.keychainAccount)
         self.settings = loaded
+        self.lastPersisted = loaded
 
         if let data = UserDefaults.standard.data(forKey: Keys.chats),
            let decoded = try? JSONDecoder().decode([Chat].self, from: data) {
@@ -436,13 +437,42 @@ final class AppStore: ObservableObject {
     }
 
     // ── Сохранение ───────────────────────────────────────────
+    /// Настройки меняются на каждый символ в поле, а запись в Keychain —
+    /// синхронная операция с файловой системой. Раньше это делалось на каждое
+    /// нажатие клавиши: отсюда заметные лаги в настройках. Теперь запись
+    /// отложена на полсекунды и пропускается, если ничего не изменилось.
     private func persistSettings() {
+        schedulePersist()
+    }
+
+    private var persistTask: Task<Void, Never>?
+    private var lastPersisted: Settings?
+
+    private func schedulePersist() {
+        guard settings != lastPersisted else { return }
+        persistTask?.cancel()
+        persistTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            self.writeSettings()
+        }
+    }
+
+    private func writeSettings() {
+        guard settings != lastPersisted else { return }
+        lastPersisted = settings
         Keychain.set(settings.apiKey, for: Keys.keychainAccount)
         var safe = settings
         safe.apiKey = ""   // в UserDefaults ключ не пишем
         if let data = try? JSONEncoder().encode(safe) {
             UserDefaults.standard.set(data, forKey: Keys.cfg)
         }
+    }
+
+    /// Сохранить немедленно: вызывается при закрытии настроек и уходе в фон.
+    func flushSettings() {
+        persistTask?.cancel()
+        writeSettings()
     }
 
     private func persistChats() {

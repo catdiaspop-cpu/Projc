@@ -21,6 +21,21 @@ struct SettingsScreen: View {
     @State private var showCodespaces = false
     @State private var confirmDeleteAll = false
 
+    /// Значение настройки, которое пишется в store только при изменении.
+    /// Прямая привязка к store.settings в SwiftUI перерисовывала весь экран
+    /// на каждое событие — это и ощущалось как лаги.
+    private func binding<T>(_ key: WritableKeyPath<Settings, T>) -> Binding<T> {
+        Binding(
+            get: { store.settings[keyPath: key] },
+            set: { value in
+                var next = store.settings
+                guard next[keyPath: key] != value else { return }
+                next[keyPath: key] = value
+                store.settings = next
+            }
+        )
+    }
+
     /// Что подставлять в Base URL: живой кодспейс важнее того, что введено руками.
     private var addressForCopy: String? {
         if let api = cloud.bridgeAPI { return api }
@@ -249,7 +264,7 @@ struct SettingsScreen: View {
                                 )
                         }
 
-                        Toggle(isOn: $store.settings.sendOnEnter) {
+                        Toggle(isOn: binding(\.sendOnEnter)) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Отправлять по Enter")
                                     .font(.system(size: 15, weight: .medium))
@@ -261,7 +276,7 @@ struct SettingsScreen: View {
                         }
                         .tint(Theme.accent)
 
-                        Toggle(isOn: $store.settings.compactMode) {
+                        Toggle(isOn: binding(\.compactMode)) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Компактные сообщения")
                                     .font(.system(size: 15, weight: .medium))
@@ -273,7 +288,7 @@ struct SettingsScreen: View {
                         }
                         .tint(Theme.accent)
 
-                        Toggle(isOn: $store.settings.showTimestamps) {
+                        Toggle(isOn: binding(\.showTimestamps)) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Время у сообщений")
                                     .font(.system(size: 15, weight: .medium))
@@ -288,7 +303,7 @@ struct SettingsScreen: View {
                         fieldRow("Размер текста", hint: "\(Int(store.settings.fontSize)) pt") {
                             HStack(spacing: 10) {
                                 Text("A").font(.system(size: 12)).foregroundStyle(Theme.textMute)
-                                Slider(value: $store.settings.fontSize, in: 14...20, step: 1)
+                                Slider(value: binding(\.fontSize), in: 14...20, step: 1)
                                     .tint(Theme.accent)
                                 Text("A").font(.system(size: 19)).foregroundStyle(Theme.textMute)
                             }
@@ -373,6 +388,13 @@ struct SettingsScreen: View {
                                         )
                                 )
                                 .transition(.opacity.combined(with: .move(edge: .top)))
+
+                                if let error = cloud.lastError {
+                                    Text(error)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Theme.rose)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
 
                                 Button {
                                     confirmDeleteAll = true
@@ -514,6 +536,39 @@ struct SettingsScreen: View {
                         if let probe {
                             ProbeCard(result: probe)
                         }
+
+                        Button {
+                            Task { await cloud.runDiagnostics() }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if cloud.diagnosing {
+                                    ProgressView().tint(Theme.text).scaleEffect(0.8)
+                                } else {
+                                    Image(systemName: "stethoscope")
+                                        .font(.system(size: 14))
+                                }
+                                Text(cloud.diagnosing ? "Спрашиваю мост…" : "Диагностика моста")
+                            }
+                        }
+                        .buttonStyle(GhostButtonStyle())
+                        .disabled(cloud.diagnosing)
+
+                        if let diagnostic = cloud.diagnostic {
+                            Text(diagnostic)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(Theme.textDim)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(Color(hex: 0x0A0E15))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .strokeBorder(Theme.stroke, lineWidth: 1)
+                                        )
+                                )
+                        }
                     }
 
                     Text("Ключ хранится в Keychain устройства и не покидает телефон. Запросы идут напрямую на адрес из настроек.")
@@ -569,7 +624,10 @@ struct SettingsScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена") { dismiss() }
+                    Button("Отмена") {
+                        store.flushSettings()
+                        dismiss()
+                    }
                         .foregroundStyle(Theme.textDim)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -579,6 +637,7 @@ struct SettingsScreen: View {
                 }
             }
         }
+        .onDisappear { store.flushSettings() }
         .onAppear {
             baseURL = store.settings.baseURL
             apiKey = store.settings.apiKey
@@ -609,7 +668,7 @@ struct SettingsScreen: View {
                 Task {
                     cloudNote = "Удаляю \(item.name)…"
                     let ok = await cloud.remove(name: item.name)
-                    cloudNote = ok ? "Окружение \(item.name) удалено." : "Не получилось удалить \(item.name)."
+                    cloudNote = ok ? "Окружение \(item.name) удалено." : (cloud.lastError ?? "Не получилось удалить \(item.name).")
                 }
             } label: {
                 Image(systemName: "trash")

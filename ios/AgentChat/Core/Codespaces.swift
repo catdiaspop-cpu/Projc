@@ -127,7 +127,8 @@ enum GitHubCodespaces {
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 25
-        var body: [String: Any] = ["key": key]
+        var body: [String: Any] = ["ok": true]
+        if !key.isEmpty { body["key"] = key }
         if let model, !model.isEmpty { body["model"] = model }
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -247,8 +248,30 @@ enum GitHubCodespaces {
         )
     }
 
+    /// Ошибку НЕ глотаем: раньше `try?` превращал любой отказ GitHub в тишину,
+    /// и казалось, что кнопка «не работает».
     static func delete(token: String, name: String) async throws {
-        _ = try? await send(request("/user/codespaces/\(name)", method: "DELETE", token: token))
+        let request = request("/user/codespaces/\(name)", method: "DELETE", token: token)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw GitHubError.badResponse }
+        // 202 — принято, 204 — уже нет; дальше 404 значит «и так удалён»
+        guard (200..<300).contains(http.statusCode) || http.statusCode == 404 else {
+            throw GitHubError.status(http.statusCode, readable(String(data: data, encoding: .utf8) ?? ""))
+        }
+    }
+
+    /// Удалить и дождаться, пока GitHub действительно забудет окружение.
+    @discardableResult
+    static func deleteAndWait(token: String, name: String,
+                              timeout: TimeInterval = 60) async throws -> Bool {
+        try await delete(token: token, name: name)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let still = (try? await list(token: token))?.contains(where: { $0.name == name }) ?? false
+            if !still { return true }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+        return false
     }
 
     static func stop(token: String, name: String) async throws {

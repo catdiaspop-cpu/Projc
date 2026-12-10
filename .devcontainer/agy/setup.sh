@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Подготовка Codespace: ставит Antigravity CLI (agy) и зависимости моста.
-set -euo pipefail
+set -uo pipefail   # без -e: сетевая ошибка не должна ломать setup целиком
 
 echo "== 1/5: Antigravity CLI =="
 if command -v agy >/dev/null 2>&1; then
   echo "agy уже установлен: $(agy --version 2>/dev/null || echo '?')"
 else
   # agy нужен только для gemini-моделей: его отсутствие не должно ломать setup
-  curl -fsSL https://antigravity.google/cli/install.sh | bash \
+  curl -fsSL --connect-timeout 8 --max-time 90 https://antigravity.google/cli/install.sh -o /tmp/agy.sh \
+    && bash /tmp/agy.sh \
     || echo "!agy не установился — не критично, работаем через codex"
   export PATH="$HOME/.local/bin:$PATH"
   echo "agy: $(agy --version 2>/dev/null || echo 'нет')"
@@ -39,16 +40,24 @@ JSON
 echo "записан $SETTINGS"
 
 echo "== 4/5: зависимости моста =="
-cd "$(dirname "$0")/../../server"
-npm install --omit=dev --no-audit --no-fund
+cd "$(dirname "$0")/../../server" || exit 1
+npm install --omit=dev --no-audit --no-fund || echo "!npm install не прошёл — мост попробует сам при старте"
+
+# сразу проверяем, что мост вообще импортируется: иначе порт будет пустым
+if node --check server.mjs >/dev/null 2>&1; then
+  echo "мост: синтаксис в порядке"
+else
+  echo "!мост: синтаксическая ошибка в server.mjs — смотри лог"
+fi
 
 echo "== 5/5: готово =="
 cat <<'TXT'
 
 Дальше:
-  1. Заполни server/.env  (BRIDGE_TOKEN, GEMINI_API_KEY)
-  2. Запусти мост:        cd server && npm start
-  3. Нажми на порт 8080  →  открой его публичный адрес
+  Мост поднимается сам при старте окружения (server/bootstrap.sh).
+  1. Открой приложение → «Проверить подключение»
+  2. Порт 8080 должен быть публичным: Codespaces → Ports → 8080 → Public
+  3. Если мост молчит — смотри server/bridge.log внутри окружения
   4. В нашем чате (GitHub Pages) вставь:
        Base URL = этот адрес + /v1
        Ключ     = BRIDGE_TOKEN

@@ -7,8 +7,8 @@
   "features": {
     "ghcr.io/devcontainers/features/github-cli:1": {}
   },
-  "postCreateCommand": "bash .devcontainer/agy/setup.sh",
-  "postStartCommand": "bash server/bootstrap.sh",
+  "postCreateCommand": "bash .devcontainer/agy/setup.sh || true",
+  "postStartCommand": "bash server/bootstrap.sh || true",
   "forwardPorts": [8080],
   "portsAttributes": {
     "8080": {
@@ -20,6 +20,6 @@
   },
   "remoteEnv": {
     "PATH": "/home/node/.local/bin:/home/node/.codex/bin:${containerEnv:PATH}",
-    "DRIVER": "codex"
+    "DRIVER": "auto"
   }
 }
