@@ -127,7 +127,7 @@ final class AppStore: ObservableObject {
         }
         guard activeIndex != nil else { return }
 
-        var index = activeIndex!
+        let index = activeIndex!
         if !isRetry {
             chats[index].messages.append(
                 ChatMessage(role: .user, text: trimmed, attachments: attachments)
@@ -488,7 +488,7 @@ struct WireMessage: Encodable {
     }
 }
 
-struct OpenAIRequest: Codable {
+struct OpenAIRequest: Encodable {
     let model: String
     let messages: [WireMessage]
     let stream: Bool

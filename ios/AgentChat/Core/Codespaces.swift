@@ -41,10 +41,10 @@ struct Codespace: Identifiable, Decodable, Equatable {
         webURL = try box.decodeIfPresent(String.self, forKey: .webURL)
 
         // repository приходит объектом — берём полное имя
-        if let repo = try? box.decodeIfPresent(RepoRef.self, forKey: .repository) {
-            repository = repo?.fullName
+        if let repo = try? box.decode(RepoRef.self, forKey: .repository) {
+            repository = repo.fullName
         } else {
-            repository = try? box.decodeIfPresent(String.self, forKey: .repository)
+            repository = try? box.decode(String.self, forKey: .repository)
         }
     }
 
