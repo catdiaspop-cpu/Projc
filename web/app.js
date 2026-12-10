@@ -229,6 +229,7 @@
     if (state.cfg.system?.trim()) out.push({ role: 'system', content: state.cfg.system.trim() });
     for (const m of messages) {
       if (m.error) continue;
+      if (!m.content) continue;              // не отправляем пустые (в т.ч. текущий ответ)
       out.push({ role: m.role, content: m.content });
     }
     return {
@@ -651,6 +652,19 @@
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     });
+  }
+
+  /* ── Мобильная клавиатура (iOS/Android) ────────────── */
+  const vv = window.visualViewport;
+  if (vv) {
+    const fit = () => {
+      document.documentElement.style.setProperty('--vvh', vv.height + 'px');
+      const nearBottom = el.chat.scrollHeight - el.chat.scrollTop - el.chat.clientHeight < 200;
+      if (nearBottom) el.chat.scrollTop = el.chat.scrollHeight;
+    };
+    vv.addEventListener('resize', fit);
+    vv.addEventListener('scroll', fit);
+    fit();
   }
 
   /* ── Старт ─────────────────────────────────────────── */

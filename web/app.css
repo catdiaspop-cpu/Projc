@@ -29,7 +29,7 @@ html,body{height:100%}
 body{
   margin:0;background:var(--bg);color:var(--text);font-family:var(--font);
   font-size:16px;line-height:1.5;overscroll-behavior-y:none;
-  display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden;
+  display:flex;flex-direction:column;height:100vh;height:var(--vvh,100dvh);overflow:hidden;
 }
 button{font-family:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
 input,textarea{font-family:inherit;font-size:16px;color:var(--text)}
