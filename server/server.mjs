@@ -61,7 +61,7 @@ function readBody(req) {
     let data = '';
     req.on('data', (c) => {
       data += c;
-      if (data.length > 4_000_000) { reject(new Error('слишком большой запрос')); req.destroy(); }
+      if (data.length > 24_000_000) { reject(new Error('слишком большой запрос')); req.destroy(); }
     });
     req.on('end', () => resolve(data));
     req.on('error', reject);
@@ -220,22 +220,101 @@ async function pipeOpenAI(res, payload) {
 /* ── Сборка промпта из истории сообщений ──────────────────
    agy -p работает без состояния, поэтому историю передаём
    как один текст. Формат простой и читаемый моделью.        */
-function buildPrompt(messages) {
-  const sys = messages.filter((m) => m.role === 'system').map((m) => m.content.trim()).filter(Boolean);
+/* ── Вложения ────────────────────────────────────────────────
+   Клиент присылает картинки как image_url (data:), файлы как text.
+   codex принимает на вход только текст, поэтому:
+   – картинки сохраняем в рабочую папку и просим агента их открыть
+   – текстовые файлы вклеиваем в промпт
+   Это делает вложения рабочими на реальном драйвере, а не «на вид». */
+
+function messageText(m) {
+  if (typeof m.content === 'string') return m.content;
+  if (!Array.isArray(m.content)) return '';
+  return m.content.filter((p) => p && p.type === 'text').map((p) => p.text || '').join('\n').trim();
+}
+
+function messageImages(m) {
+  if (!Array.isArray(m.content)) return [];
+  return m.content
+    .filter((p) => p && (p.type === 'image_url' || p.type === 'input_image'))
+    .map((p) => (typeof p.image_url === 'string' ? p.image_url : p.image_url?.url || p.image_url?.data || ''))
+    .filter((u) => typeof u === 'string' && u.startsWith('data:'));
+}
+
+const MAX_TEXT_ATTACH = 120_000;   // символов на один файл
+const MAX_IMAGES      = 6;
+
+async function attachmentsFor(messages) {
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+  const dir = path.join(WORKDIR, '.bridge-uploads');
+  const images = [];
+  const files = [];
+
+  for (const m of messages) {
+    for (const dataUrl of messageImages(m)) {
+      if (images.length >= MAX_IMAGES) break;
+      const match = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(dataUrl);
+      if (!match) continue;
+      const mime = (match[1] || 'image/png').toLowerCase();
+      const ext = mime.includes('jpeg') ? 'jpg' : mime.includes('gif') ? 'gif' : mime.includes('webp') ? 'webp' : 'png';
+      const buf = Buffer.from(match[3], match[2] ? 'base64' : 'utf8');
+      await fs.mkdir(dir, { recursive: true });
+      const file = path.join(dir, `img-${Date.now()}-${images.length + 1}.${ext}`);
+      await fs.writeFile(file, buf);
+      images.push(file);
+    }
+  }
+
+  for (const m of messages) {
+    const texts = Array.isArray(m.content)
+      ? m.content.filter((p) => p && (p.type === 'file' || p.type === 'attachment')).map((p) => ({
+          name: p.name || p.filename || 'файл',
+          text: p.text || p.content || '',
+        }))
+      : [];
+    for (const f of texts) {
+      const body = String(f.text);
+      files.push({
+        name: f.name,
+        text: body.length > MAX_TEXT_ATTACH
+          ? body.slice(0, MAX_TEXT_ATTACH) + `\n… обрезано, всего ${body.length} символов`
+          : body,
+      });
+    }
+  }
+
+  return { images, files };
+}
+
+function buildPrompt(messages, attachments = { images: [], files: [] }) {
+  const sys = messages.filter((m) => m.role === 'system').map((m) => messageText(m).trim()).filter(Boolean);
   const dialog = messages.filter((m) => m.role !== 'system');
+
+  // файлы и картинки добавляем к последнему сообщению пользователя
+  const fileBlocks = (attachments.files || []).map(
+    (f) => `Файл «${f.name}»:\n\n\`\`\`\n${f.text}\n\`\`\``
+  );
+  const imageLines = (attachments.images || []).map(
+    (p) => `- ${p}  (изображение: открой файл, чтобы увидеть содержимое)`
+  );
 
   const parts = [];
   if (sys.length) parts.push('Инструкции:\n' + sys.join('\n\n'));
 
   if (dialog.length === 1 && dialog[0].role === 'user') {
-    parts.push(dialog[0].content);
+    parts.push(messageText(dialog[0]));
   } else {
     const lines = dialog.map((m) => {
       const who = m.role === 'assistant' ? 'Ассистент' : 'Пользователь';
-      return `${who}: ${m.content}`;
+      return `${who}: ${messageText(m)}`;
     });
     parts.push('Продолжи диалог. Ответь на последнее сообщение пользователя.\n\n' + lines.join('\n\n'));
   }
+
+  if (fileBlocks.length) parts.push('Вложения пользователя:\n\n' + fileBlocks.join('\n\n'));
+  if (imageLines.length) parts.push('Изображения, приложенные пользователем (файлы уже на диске):\n' + imageLines.join('\n'));
+
   return parts.join('\n\n---\n\n');
 }
 
@@ -462,7 +541,7 @@ const server = http.createServer(async (req, res) => {
       'access-control-allow-origin': '*',
     });
     try {
-      await runAgy(buildPrompt(body.messages || [{ role: 'user', content: body.prompt || 'ping' }]), {
+      await runAgy(buildPrompt(body.messages || [{ role: 'user', content: body.prompt || 'ping' }], await attachmentsFor(body.messages || [])), {
         onRaw: (line) => res.write(line + '\n'),
       });
     } catch (e) {
@@ -495,7 +574,11 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    const prompt = buildPrompt(messages);
+    const attachments = await attachmentsFor(messages);
+    if (attachments.images.length || attachments.files.length) {
+      log('вложения: картинок ' + attachments.images.length + ', файлов ' + attachments.files.length);
+    }
+    const prompt = buildPrompt(messages, attachments);
 
     // Кто исполняет запрос: codex (поддерживаемый клиент), agy (Gemini) или шлюз.
     let driver = DRIVER;

@@ -1,23 +1,31 @@
 import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
 
 struct ChatScreen: View {
     @EnvironmentObject private var store: AppStore
     @State private var draft = ""
     @State private var copiedID: UUID?
+    @State private var pending: [PendingAttachment] = []
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var showPhotos = false
+    @State private var showFiles = false
+    @State private var notice: String?
     @FocusState private var inputFocused: Bool
 
     let onSettings: () -> Void
     let onChats: () -> Void
+    var onCloud: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 0) {
-            TopBar(onChats: onChats, onSettings: onSettings)
+            TopBar(onChats: onChats, onSettings: onSettings, onCloud: onCloud)
 
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 14) {
                         if store.messages.isEmpty {
-                            HeroBlock(onSuggestion: send)
+                            HeroBlock(onSuggestion: send, onSuggestionCloud: onCloud)
                                 .padding(.top, 12)
                         } else {
                             ForEach(store.messages) { message in
@@ -46,7 +54,19 @@ struct ChatScreen: View {
                 }
             }
 
-            Composer(draft: $draft, focused: $inputFocused, onSend: send, onStop: store.stop)
+            Composer(
+                draft: $draft,
+                focused: $inputFocused,
+                pending: pending,
+                onRemove: { item in
+                    withAnimation { pending.removeAll { $0.id == item.id } }
+                    AttachmentStore.delete(item.attachment)
+                },
+                onAddPhoto: { showPhotos = true },
+                onAddFile: { showFiles = true },
+                onSend: send,
+                onStop: store.stop
+            )
         }
         // тост живёт под шапкой, а не поверх неё
         .overlay(alignment: .top) {
@@ -61,7 +81,47 @@ struct ChatScreen: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
+        .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 6, matching: .images)
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            loadPhotos(items)
+        }
+        .fileImporter(
+            isPresented: $showFiles,
+            allowedContentTypes: [.plainText, .text, .sourceCode, .json, .commaSeparatedText,
+                                  .spreadsheet, .html, .xml, .yaml, .image, .pdf, .data],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls): loadFiles(urls)
+            case .failure(let error): notice = "Файл не выбран: \(error.localizedDescription)"
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let notice {
+                Text(notice)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.text)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        Capsule().fill(Theme.panelHigh)
+                            .overlay(Capsule().strokeBorder(Theme.stroke, lineWidth: 1))
+                    )
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 96)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .onAppear {
+                        Task {
+                            try? await Task.sleep(nanoseconds: 3_200_000_000)
+                            withAnimation { self.notice = nil }
+                        }
+                    }
+            }
+        }
         .animation(.spring(response: 0.3, dampingFraction: 0.85), value: store.errorText)
+        .animation(.easeOut(duration: 0.2), value: notice)
         .task(id: store.errorText) {
             // тост сам уходит, чтобы не заслонять чат
             guard store.errorText != nil else { return }
@@ -91,17 +151,74 @@ struct ChatScreen: View {
     }
 
     private func send(_ text: String) {
-        store.send(text)
+        let files = pending.map(\.attachment)
+        store.send(text, attachments: files)
+        pending.removeAll()
         draft = ""
         inputFocused = false
+    }
+
+    // ── Вложения ────────────────────────────────────────────
+    private func loadPhotos(_ items: [PhotosPickerItem]) {
+        Task {
+            var added: [PendingAttachment] = []
+            for item in items {
+                guard let data = try? await item.loadTransferable(type: Data.self),
+                      let image = UIImage(data: data),
+                      let compressed = AttachmentStore.compress(image),
+                      let saved = AttachmentStore.save(data: compressed,
+                                                      name: "фото-\(added.count + 1).jpg",
+                                                      mime: "image/jpeg",
+                                                      kind: .image)
+                else { continue }
+                added.append(PendingAttachment(attachment: saved, thumbnail: UIImage(data: compressed)))
+            }
+            await MainActor.run {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                    pending.append(contentsOf: added)
+                }
+                photoItems = []
+                if added.isEmpty { notice = "Не удалось прочитать выбранное фото" }
+            }
+        }
+    }
+
+    private func loadFiles(_ results: [URL]) {
+        for url in results {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url) else { continue }
+
+            let name = url.lastPathComponent
+            let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+
+            // картинки из «Файлов» тоже считаем картинками
+            if let image = UIImage(data: data), let compressed = AttachmentStore.compress(image),
+               let saved = AttachmentStore.save(data: compressed, name: name, mime: "image/jpeg", kind: .image) {
+                withAnimation { pending.append(PendingAttachment(attachment: saved, thumbnail: UIImage(data: compressed))) }
+                continue
+            }
+
+            guard let text = AttachmentStore.readableText(from: data) else {
+                notice = "«\(name)» — бинарный файл, его нельзя прочитать как текст"
+                continue
+            }
+            if let saved = AttachmentStore.save(data: Data(text.utf8), name: name, mime: mime, kind: .file) {
+                withAnimation { pending.append(PendingAttachment(attachment: saved, thumbnail: nil)) }
+            }
+        }
     }
 }
 
 // ── Шапка ───────────────────────────────────────────────────
 struct TopBar: View {
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var cloud: CloudController
     let onChats: () -> Void
     let onSettings: () -> Void
+    var onCloud: () -> Void = {}
+
+    private var live: Bool { store.settings.isConfigured || store.demoMode }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -109,21 +226,29 @@ struct TopBar: View {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Theme.textDim)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 38, height: 38)
                     .background(Circle().fill(Theme.panel.opacity(0.7)))
             }
             Spacer(minLength: 0)
 
             Button(action: onSettings) {
                 HStack(spacing: 7) {
-                    StatusDot(on: store.settings.isConfigured || store.demoMode)
+                    StatusDot(on: live)
                     Text(store.settings.model)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(Theme.textMute)
+                        .layoutPriority(1)
+                    if store.isStreaming {
+                        Text("\(store.streamingSeconds)с")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Theme.textMute)
+                            .transition(.opacity)
+                    } else {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Theme.textMute)
+                    }
                 }
                 .padding(.horizontal, 13)
                 .frame(height: 38)
@@ -134,11 +259,18 @@ struct TopBar: View {
             }
 
             Spacer(minLength: 0)
+            Button(action: onCloud) {
+                Image(systemName: cloud.isSignedIn ? "cloud.fill" : "cloud")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(cloud.isSignedIn ? Theme.accent : Theme.textDim)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(Theme.panel.opacity(0.7)))
+            }
             Button(action: { _ = store.newChat() }) {
                 Image(systemName: "plus")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(Theme.textDim)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 38, height: 38)
                     .background(Circle().fill(Theme.panel.opacity(0.7)))
             }
         }
@@ -150,7 +282,11 @@ struct TopBar: View {
 // ── Стартовый экран ─────────────────────────────────────────
 struct HeroBlock: View {
     let onSuggestion: (String) -> Void
+    var onSuggestionCloud: () -> Void = {}
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var cloud: CloudController
+
+    private var live: Bool { store.settings.isConfigured || store.demoMode }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -158,12 +294,12 @@ struct HeroBlock: View {
                 .padding(.top, 16)
                 .padding(.bottom, 14)
 
-            Text(store.settings.isConfigured || store.demoMode ? "Чем помочь?" : "Привет")
+            Text(live ? "Чем помочь?" : "Привет")
                 .font(.system(size: 27, weight: .bold, design: .rounded))
                 .foregroundStyle(Theme.text)
 
-            Text(store.settings.isConfigured || store.demoMode
-                 ? "Спроси что угодно"
+            Text(live
+                 ? "Спроси что угодно — можно с фото и файлом"
                  : "Пока это демонстрация интерфейса.\nПодключи мост в настройках — и ответы станут настоящими.")
                 .font(.system(size: 14))
                 .multilineTextAlignment(.center)
@@ -180,6 +316,26 @@ struct HeroBlock: View {
                 .padding(.horizontal, 4)
             }
             .padding(.top, 20)
+
+            if !store.settings.isConfigured && !cloud.isSignedIn {
+                Button(action: onSuggestionCloud) {
+                    HStack(spacing: 7) {
+                        Image(systemName: "cloud.fill")
+                            .font(.system(size: 12))
+                        Text("Поднять codex в облаке")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .foregroundStyle(Theme.text)
+                    .padding(.horizontal, 16)
+                    .frame(height: 42)
+                    .background(
+                        Capsule().fill(Theme.accent.opacity(0.16))
+                            .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.4), lineWidth: 1))
+                    )
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 16)
+            }
 
             if !store.settings.isConfigured {
                 HStack(spacing: 6) {
@@ -201,28 +357,53 @@ struct Composer: View {
     @EnvironmentObject private var store: AppStore
     @Binding var draft: String
     var focused: FocusState<Bool>.Binding
+    var pending: [PendingAttachment] = []
+    var onRemove: (PendingAttachment) -> Void = { _ in }
+    var onAddPhoto: () -> Void = {}
+    var onAddFile: () -> Void = {}
     let onSend: (String) -> Void
     let onStop: () -> Void
 
+    @State private var showSources = false
+
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.isStreaming
+        let hasText = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return (hasText || !pending.isEmpty) && !store.isStreaming
     }
 
     var body: some View {
         VStack(spacing: 0) {
+            if !pending.isEmpty {
+                AttachmentShelf(items: pending, onRemove: onRemove)
+                    .padding(.bottom, 6)
+            }
+
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Спроси что-нибудь…", text: $draft, axis: .vertical)
+                // «плюс» раскрывает два источника: фото и файлы
+                Button {
+                    Haptics.tap()
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { showSources.toggle() }
+                } label: {
+                    Image(systemName: showSources ? "xmark" : "plus")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.textDim)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(Theme.panel))
+                        .overlay(Circle().strokeBorder(Theme.stroke, lineWidth: 1))
+                        .rotationEffect(.degrees(showSources ? 90 : 0))
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 2)
+
+                TextField(pending.isEmpty ? "Спроси что-нибудь…" : "Подпись к вложению…",
+                          text: $draft, axis: .vertical)
                     .font(.system(size: 16))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1...5)
                     .focused(focused)
                     .padding(.vertical, 9)
                     .padding(.leading, 4)
-                    .submitLabel(.send)
-                    .onSubmit {
-                        guard canSend else { return }
-                        onSend(draft)
-                    }
+                    .submitLabel(.return)
 
                 if store.isStreaming {
                     Button(action: onStop) {
@@ -274,6 +455,22 @@ struct Composer: View {
             .animation(.easeOut(duration: 0.18), value: focused.wrappedValue)
             .animation(.spring(response: 0.28, dampingFraction: 0.8), value: store.isStreaming)
 
+            if showSources {
+                HStack(spacing: 8) {
+                    sourceButton(title: "Фото", system: "photo.on.rectangle.angled") {
+                        showSources = false
+                        onAddPhoto()
+                    }
+                    sourceButton(title: "Файл", system: "doc.badge.plus") {
+                        showSources = false
+                        onAddFile()
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 8)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
             HStack(spacing: 5) {
                 Image(systemName: store.settings.isConfigured ? "lock.fill" : "sparkles")
                     .font(.system(size: 9))
@@ -287,6 +484,23 @@ struct Composer: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
+    }
+
+    private func sourceButton(title: String, system: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: system).font(.system(size: 13))
+                Text(title).font(.system(size: 13.5, weight: .medium))
+            }
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 14)
+            .frame(height: 40)
+            .background(
+                Capsule().fill(Theme.panel)
+                    .overlay(Capsule().strokeBorder(Theme.stroke, lineWidth: 1))
+            )
+        }
+        .buttonStyle(.plain)
     }
 }
 

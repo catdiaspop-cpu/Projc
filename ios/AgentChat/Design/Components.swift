@@ -117,10 +117,17 @@ struct MessageBubble: View {
         VStack(alignment: message.role == .user ? .trailing : .leading, spacing: 6) {
             Group {
                 if message.role == .user {
-                    Text(message.text)
-                        .font(.system(size: 16))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
+                    VStack(alignment: .leading, spacing: 8) {
+                        if !message.attachments.isEmpty {
+                            MessageAttachments(attachments: message.attachments)
+                        }
+                        if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text(message.text)
+                                .font(.system(size: 16))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                        .padding(.horizontal, 12)
                         .padding(.vertical, 11)
                         .background(
                             RoundedRectangle(cornerRadius: Theme.R.bubble, style: .continuous)

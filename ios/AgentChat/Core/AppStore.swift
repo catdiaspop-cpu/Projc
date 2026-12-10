@@ -21,6 +21,8 @@ final class AppStore: ObservableObject {
     /// Модели, доступные аккаунту. Пока не спросили — короткий список по умолчанию.
     @Published var models: [String] = KnownModels.fallback
     @Published var modelsRefreshing = false
+    /// Сколько секунд уже идёт ответ — показываем в шапке.
+    @Published var streamingSeconds = 0
 
     // ── Служебное ────────────────────────────────────────────
     private var streamTask: Task<Void, Never>?
@@ -89,6 +91,9 @@ final class AppStore: ObservableObject {
     }
 
     func delete(_ id: UUID) {
+        if let chat = chats.first(where: { $0.id == id }) {
+            for m in chat.messages { m.attachments.forEach(AttachmentStore.delete) }
+        }
         chats.removeAll { $0.id == id }
         if activeChatID == id { activeChatID = chats.first?.id }
         if chats.isEmpty { _ = newChat() }
@@ -103,15 +108,16 @@ final class AppStore: ObservableObject {
 
     func clearActive() {
         guard let i = activeIndex else { return }
+        for m in chats[i].messages { m.attachments.forEach(AttachmentStore.delete) }
         chats[i].messages.removeAll()
         chats[i].title = ""
         persistChats()
     }
 
     // ── Отправка ─────────────────────────────────────────────
-    func send(_ text: String, isRetry: Bool = false) {
+    func send(_ text: String, attachments: [Attachment] = [], isRetry: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isStreaming else { return }
+        guard !trimmed.isEmpty || !attachments.isEmpty, !isStreaming else { return }
 
         // не настроено и демо выключено — не отправляем «в пустоту»
         guard settings.isConfigured || demoMode else {
@@ -123,10 +129,13 @@ final class AppStore: ObservableObject {
 
         var index = activeIndex!
         if !isRetry {
-            chats[index].messages.append(ChatMessage(role: .user, text: trimmed))
+            chats[index].messages.append(
+                ChatMessage(role: .user, text: trimmed, attachments: attachments)
+            )
         }
         if chats[index].title.isEmpty {
-            chats[index].title = String(trimmed.prefix(42)).replacingOccurrences(of: "\n", with: " ")
+            let base = trimmed.isEmpty ? (attachments.first?.name ?? "Вложение") : trimmed
+            chats[index].title = String(base.prefix(42)).replacingOccurrences(of: "\n", with: " ")
         }
         chats[index].messages.append(ChatMessage(role: .assistant, text: "", model: settings.model))
         persistChats()
@@ -134,11 +143,20 @@ final class AppStore: ObservableObject {
         let replyIndex = chats[index].messages.count - 1
         Haptics.send()
         isStreaming = true
+        streamingSeconds = 0
         errorText = nil
         lastFailedPrompt = nil
 
         streamTask = Task { [weak self] in
             guard let self else { return }
+            let ticker = Task { @MainActor in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if Task.isCancelled { break }
+                    self.streamingSeconds += 1
+                }
+            }
+            defer { ticker.cancel() }
             do {
                 try await self.streamReply(replyAt: (index, replyIndex))
             } catch is CancellationError {
@@ -281,10 +299,14 @@ final class AppStore: ObservableObject {
     private func requestMessages() -> [WireMessage] {
         var out: [WireMessage] = []
         if !settings.systemPrompt.trimmingCharacters(in: .whitespaces).isEmpty {
-            out.append(WireMessage(role: "system", content: settings.systemPrompt))
+            out.append(.text(role: "system", content: settings.systemPrompt))
         }
-        for m in messages where !m.isError && !m.isEmpty {
-            out.append(WireMessage(role: m.role.rawValue, content: m.text))
+        for m in messages where !m.isError && (!m.isEmpty || !m.attachments.isEmpty) {
+            if m.attachments.isEmpty {
+                out.append(.text(role: m.role.rawValue, content: m.text))
+            } else {
+                out.append(.rich(role: m.role.rawValue, text: m.text, attachments: m.attachments))
+            }
         }
         return out
     }
@@ -398,9 +420,72 @@ final class AppStore: ObservableObject {
 }
 
 // ── Транспорт ────────────────────────────────────────────────
-struct WireMessage: Codable {
+
+/// Сообщение в том виде, в каком его понимает OpenAI-совместимый шлюз:
+/// текст строкой, а вложения — массивом частей.
+struct WireMessage: Encodable {
     let role: String
-    let content: String
+    let content: Content
+
+    enum Content: Encodable {
+        case plain(String)
+        case parts([Part])
+
+        func encode(to encoder: Encoder) throws {
+            var box = encoder.singleValueContainer()
+            switch self {
+            case .plain(let text): try box.encode(text)
+            case .parts(let parts): try box.encode(parts)
+            }
+        }
+    }
+
+    enum Part: Encodable {
+        case text(String)
+        case image(dataURL: String)
+        case file(name: String, text: String)
+
+        private enum CodingKeys: String, CodingKey { case type, text, image_url, name }
+
+        func encode(to encoder: Encoder) throws {
+            var box = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .text(let text):
+                try box.encode("text", forKey: .type)
+                try box.encode(text, forKey: .text)
+            case .image(let dataURL):
+                try box.encode("image_url", forKey: .type)
+                try box.encode(["url": dataURL], forKey: .image_url)
+            case .file(let name, let text):
+                try box.encode("file", forKey: .type)
+                try box.encode(name, forKey: .name)
+                try box.encode(text, forKey: .text)
+            }
+        }
+    }
+
+    static func text(role: String, content: String) -> WireMessage {
+        WireMessage(role: role, content: .plain(content))
+    }
+
+    static func rich(role: String, text: String, attachments: [Attachment]) -> WireMessage {
+        var parts: [Part] = []
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { parts.append(.text(trimmed)) }
+
+        for attachment in attachments {
+            if attachment.isImage,
+               let data = AttachmentStore.data(for: attachment) {
+                // формат берём из сохранённого файла, а не наугад
+                let mime = attachment.mimeType.hasPrefix("image/") ? attachment.mimeType : "image/jpeg"
+                parts.append(.image(dataURL: "data:\(mime);base64,\(data.base64EncodedString())"))
+            } else if let content = AttachmentStore.text(for: attachment),
+                      attachment.byteCount <= 400_000 {
+                parts.append(.file(name: attachment.name, text: content))
+            }
+        }
+        return WireMessage(role: role, content: .parts(parts.isEmpty ? [.text("")] : parts))
+    }
 }
 
 struct OpenAIRequest: Codable {

@@ -12,6 +12,8 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var isError = false
     /// ответ сгенерирован на устройстве, а не шлюзом
     var isDemo = false
+    /// вложения пользователя (пусто у ответов ассистента)
+    var attachments: [Attachment] = []
 
     var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }

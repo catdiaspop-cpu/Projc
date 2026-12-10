@@ -2,8 +2,10 @@ import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var cloud: CloudController
     @State private var showSettings = false
     @State private var showChats = false
+    @State private var showCloud = false
 
     var body: some View {
         ZStack {
@@ -11,8 +13,12 @@ struct RootView: View {
             Theme.bg.ignoresSafeArea()
             LightField()
 
-            ChatScreen(onSettings: { showSettings = true }, onChats: { showChats = true })
-                .environmentObject(store)
+            ChatScreen(
+                onSettings: { showSettings = true },
+                onChats: { showChats = true },
+                onCloud: { showCloud = true }
+            )
+            .environmentObject(store)
 
             if showChats {
                 DrawerOverlay(isOpen: $showChats)
@@ -21,6 +27,14 @@ struct RootView: View {
             }
         }
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: showChats)
+        .sheet(isPresented: $showCloud) {
+            CloudScreen()
+                .environmentObject(store)
+                .environmentObject(cloud)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Theme.bgSoft)
+        }
         .sheet(isPresented: $showSettings) {
             SettingsScreen()
                 .environmentObject(store)
