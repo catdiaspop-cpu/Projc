@@ -451,7 +451,7 @@ struct CloudScreen: View {
                 Button {
                     Task {
                         Haptics.tap()
-                        if let address = await cloud.bootBridge() {
+                        if let address = await cloud.connect(apiKey: store.settings.apiKey, model: store.settings.model) {
                             store.settings.baseURL = address + "/v1"
                             store.errorText = nil
                         }
@@ -467,7 +467,7 @@ struct CloudScreen: View {
                     Button {
                         Task {
                             Haptics.tap()
-                            if let address = await cloud.bootBridge(recreate: true) {
+                            if let address = await cloud.connect(apiKey: store.settings.apiKey, model: store.settings.model, recreate: true) {
                                 store.settings.baseURL = address + "/v1"
                             }
                         }
@@ -516,7 +516,7 @@ struct CloudScreen: View {
                 Button {
                     Task {
                         Haptics.tap()
-                        if let address = await cloud.bootBridge(recreate: true) {
+                        if let address = await cloud.connect(apiKey: store.settings.apiKey, model: store.settings.model, recreate: true) {
                             store.settings.baseURL = address + "/v1"
                         }
                     }

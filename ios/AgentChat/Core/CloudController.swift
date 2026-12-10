@@ -33,6 +33,8 @@ final class CloudController: ObservableObject {
     @Published private(set) var busy = false
     /// client_id есть прямо в приложении: вписывается в настройках, не в сборке.
     @Published var clientIDField: String = ""
+    /// Короткие пометки о шагах подключения: видно, где именно застряли.
+    @Published private(set) var log: [String] = []
 
     private var pollTask: Task<Void, Never>?
     private let keychainAccount = "github-token"
@@ -171,6 +173,23 @@ final class CloudController: ObservableObject {
 
     /// Поднять codex-окружение и вернуть адрес моста.
     @discardableResult
+    /// Один шаг для пользователя: поднять окружение, отдать мосту ключ шлюза
+    /// (если он вписан) и вернуть адрес, который сразу годится для чата.
+    @discardableResult
+    func connect(apiKey: String, model: String, recreate: Bool = false) async -> String? {
+        guard let address = await bootBridge(recreate: recreate) else { return nil }
+        guard let base = URL(string: address) else { return address }
+        let key = apiKey.trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty else { return address }
+        do {
+            try await GitHubCodespaces.configure(token: token, baseURL: base, key: key, model: model)
+            log.append("ключ передан мосту")
+        } catch {
+            log.append("мост не принял ключ: \(Self.explain(error))")
+        }
+        return address
+    }
+
     func bootBridge(recreate: Bool = false) async -> String? {
         guard isSignedIn, !busy else { return bridgeAddress }
         busy = true

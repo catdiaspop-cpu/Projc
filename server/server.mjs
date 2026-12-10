@@ -21,6 +21,33 @@ let API_KEY = process.env.GEMINI_API_KEY || '';
 let BASE    = process.env.GOOGLE_GEMINI_BASE_URL || 'https://agentrouter.org';
 let TOKEN   = process.env.BRIDGE_TOKEN || '';
 let MODEL   = process.env.AGY_MODEL || 'gemini-3.8-flash';
+
+/* Ключ, пришедший через сайт, лежит в server/.env. Раньше его никто
+   не читал: после каждого рестарта codespace мост стартовал пустым и
+   отвечал 401 «Мост не настроен». Теперь .env подхватывается на старте. */
+async function loadEnvFile() {
+  try {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const here = path.dirname(new URL(import.meta.url).pathname);
+    const file = path.join(here, '.env');
+    if (!fs.existsSync(file)) return false;
+    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+      const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
+      if (!m) continue;
+      const [, k, v] = m;
+      if (k === 'GEMINI_API_KEY') API_KEY = API_KEY || v;
+      else if (k === 'GOOGLE_GEMINI_BASE_URL') BASE = BASE || v;
+      else if (k === 'BRIDGE_TOKEN') TOKEN = TOKEN || v;
+      else if (k === 'AGY_MODEL') MODEL = MODEL || v;
+    }
+    return Boolean(API_KEY);
+  } catch (e) {
+    log('не смог прочитать .env: ' + e.message);
+    return false;
+  }
+}
+
 const MODE     = process.env.AGY_MODE || 'accept-edits';
 const WORKDIR  = process.env.AGY_CWD || process.cwd();
 const TIMEOUT  = Number(process.env.AGY_TIMEOUT_MS || 600000);
@@ -40,8 +67,40 @@ function authorized(req, path) {
   const key = bearer(req);
   // мост ещё не настроен — разрешаем прислать ключ
   if (!API_KEY) return path === '/api/config' || path === '/health';
-  if (TOKEN && key === TOKEN) return true;      // пароль моста, если задан
-  return key === API_KEY;                        // или сам ключ agentrouter
+  if (TOKEN && key === TOKEN) return true;      // внутренний пароль моста
+  return key === API_KEY;                       // или сам ключ agentrouter
+}
+
+/* Ключ agentrouter в приложение вписывать не нужно: оно приходит на мост
+   по GitHub-токену, а мост сам держит ключ шлюза. Раньше это был 401:
+   автор Authorization-ключа не совпадал ни с BRIDGE_TOKEN, ни с ключом. */
+async function githubLogin(token) {
+  const r = await fetch('https://api.github.com/user', {
+    headers: {
+      authorization: 'Bearer ' + token,
+      accept: 'application/vnd.github+json',
+      'user-agent': 'agent-chat-bridge/0.2',
+    },
+  }).catch(() => null);
+  if (!r || !r.ok) return null;
+  const j = await r.json().catch(() => null);
+  return j && j.login ? j.login : null;
+}
+
+/* Разбираем Authorization так, чтобы понять, чем именно пришли:
+   пароль моста, GH_TOKEN владельца окружения, GitHub-токен приложения
+   или ключ шлюза. От этого зависит, что ответить на 401. */
+async function whoIs(req) {
+  const key = bearer(req);
+  if (!key) return { kind: 'none' };
+  if (key === API_KEY) return { kind: 'gateway' };
+  if (TOKEN && key === TOKEN) return { kind: 'bridge' };
+  if (process.env.GH_TOKEN && key === process.env.GH_TOKEN) return { kind: 'bridge' };
+  if (/^(gh[pousr]_|github_pat_)/.test(key)) {
+    const login = await githubLogin(key);
+    if (login) return { kind: 'github', login };
+  }
+  return { kind: 'unknown' };
 }
 
 function send(res, code, obj) {
@@ -465,7 +524,8 @@ const server = http.createServer(async (req, res) => {
       base: BASE,
       driver: DRIVER || 'auto',
       codex: _codexCache === null ? 'не проверялся' : (_codexCache ? 'есть' : 'нет'),
-      auth: API_KEY ? 'по ключу agentrouter' : 'мост не настроен — пришли ключ на /api/config',
+      owner: process.env.GH_TOKEN || 'любой GitHub-аккаунт',
+      auth: API_KEY ? 'ключ шлюза есть, вход по GitHub-токену' : 'ключа шлюза нет — пришли его на /api/config',
     });
   }
 
@@ -475,12 +535,24 @@ const server = http.createServer(async (req, res) => {
     try { body = JSON.parse(await readBody(req)); } catch { body = null; }
     if (!body || typeof body !== 'object') return send(res, 400, { error: { message: 'Нужен JSON' } });
 
-    // защита от перезаписи чужим: если ключ уже задан, требуем его же
-    // (пустой BRIDGE_TOKEN не считается разрешением!)
+    // Записать ключ может владелец окружения (по GitHub-токену), носитель
+    // ключа или пароля моста. Раньше здесь пускали только по самому ключу,
+    // поэтому приложение, вошедшее через GitHub, получало 401.
     if (API_KEY) {
-      const given = bearer(req);
-      const allowed = given === API_KEY || (TOKEN !== '' && given === TOKEN);
-      if (!allowed) return send(res, 401, { error: { message: 'Мост уже настроен другим ключом' } });
+      const who = await whoIs(req);
+      const owner = process.env.GH_TOKEN && who.kind === 'github' && who.login === process.env.GH_TOKEN;
+      const allowed = owner || who.kind === 'gateway' || who.kind === 'bridge';
+      if (!allowed) {
+        return send(res, 401, {
+          error: {
+            message: who.kind === 'github'
+              ? 'Ключ уже задан, а окружение принадлежит ' + (process.env.GH_TOKEN || 'другому аккаунту') +
+                '. Войди под владельцем окружения или сотри его и создай заново.'
+              : 'Мост уже настроен другим ключом',
+            code: 'config_locked',
+          },
+        });
+      }
     }
 
     if (typeof body.key === 'string' && body.key.trim()) API_KEY = body.key.trim();
@@ -493,7 +565,9 @@ const server = http.createServer(async (req, res) => {
 
     try {
       const fs = await import('node:fs/promises');
-      await fs.writeFile('.env', [
+      const pathMod = await import('node:path');
+      const here = pathMod.dirname(new URL(import.meta.url).pathname);
+      await fs.writeFile(pathMod.join(here, '.env'), [
         'BRIDGE_TOKEN=' + TOKEN,
         'GEMINI_API_KEY=' + API_KEY,
         'GOOGLE_GEMINI_BASE_URL=' + BASE,
@@ -506,12 +580,39 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, { ok: true, configured: Boolean(API_KEY), model: MODEL, base: BASE });
   }
 
-  if (!authorized(req, path)) {
+  // Кто пришёл: ключ шлюза, внутренний пароль, GitHub-токен владельца или чужой.
+  const who = await whoIs(req);
+  const isOwner = !process.env.GH_TOKEN || who.login === process.env.GH_TOKEN;
+
+  if (who.kind === 'github' && !isOwner) {
     return send(res, 401, {
-      error: { message: API_KEY ? 'Неверный ключ' : 'Мост не настроен: пришли ключ на /api/config' },
+      error: {
+        message: 'Окружение принадлежит ' + process.env.GH_TOKEN + ', а вход выполнен под ' + who.login +
+                 '. Выйди из GitHub в приложении и войди под владельцем окружения.',
+        code: 'wrong_owner',
+      },
     });
   }
 
+  const authed = who.kind === 'gateway' || who.kind === 'bridge' || who.kind === 'github';
+
+  if (!authed) {
+    // 401 с причиной вместо голого кода — это и был наш главный баг.
+    return send(res, 401, {
+      error: {
+        message: API_KEY
+          ? (who.kind === 'none' ? 'Нет токена: приложение не передало ни ключ, ни GitHub-токен.' : 'Токен не подошёл мосту.')
+          : 'Мост ещё не настроен: пришли ключ на /api/config (или открой приложение и войди через GitHub).',
+        code: API_KEY ? (who.kind === 'none' ? 'no_token' : 'bad_token') : 'not_configured',
+      },
+    });
+  }
+
+  return handleAuthed(req, res, path);
+});
+
+/* Всё, что доступно уже авторизованному клиенту. */
+async function handleAuthed(req, res, path) {
   if (path === '/v1/models' && req.method === 'GET') {
     // Если ключ уже есть — спрашиваем шлюз, что реально доступно этой группе.
     if (API_KEY) {
@@ -676,11 +777,18 @@ const server = http.createServer(async (req, res) => {
   }
 
   send(res, 404, { error: { message: 'Нет такого пути: ' + path } });
-});
+}
+
+/* ── запуск ─────────────────────────────────────────────── */
+if (await loadEnvFile()) log('ключ шлюза из .env подхвачен');
+if (API_KEY && (await codexAvailable())) {
+  try { await writeCodexConfig(MODEL); } catch (e) { log('config.toml: ' + e.message); }
+}
 
 server.listen(PORT, '0.0.0.0', () => {
   log(`мост поднят на 0.0.0.0:${PORT}`);
   log(`модель: ${MODEL}, режим: ${MODE}`);
-  if (!TOKEN) log('ВНИМАНИЕ: BRIDGE_TOKEN не задан — мост открыт всем');
-  if (!process.env.GEMINI_API_KEY) log('ВНИМАНИЕ: GEMINI_API_KEY не задан — agy не запустится');
+  if (!TOKEN) log('BRIDGE_TOKEN не задан — вход только по GitHub-токену');
+  if (!process.env.GH_TOKEN) log('владелец окружения неизвестен: приму любой GitHub-токен');
+  if (!API_KEY) log('ВНИМАНИЕ: ключа шлюза нет — его пришлют на /api/config');
 });

@@ -33,6 +33,8 @@ struct Chat: Identifiable, Codable, Equatable {
 // ── Настройки подключения ────────────────────────────────────
 struct Settings: Codable, Equatable {
     var baseURL: String = "https://agentrouter.org/v1"
+    /// Ключ шлюза. Через мост он не нужен: мост держит его у себя,
+    /// а приложение ходит по GitHub-токену.
     var apiKey: String = ""
     var model: String = "gpt-6.2-astra"
     var systemPrompt: String = ""
@@ -42,9 +44,14 @@ struct Settings: Codable, Equatable {
     var sendOnEnter: Bool = false
     var showTimestamps: Bool = false
 
-    /// Для запросов нужны и ключ, и рабочий адрес.
+    /// Мост: адрес есть, ключ не нужен — авторизация по GitHub-токену.
+    var isBridge: Bool {
+        Settings.isValidURL(baseURL) && (URL(string: baseURL)?.host ?? "").hasSuffix("app.github.dev")
+    }
+
+    /// Для запросов нужен рабочий адрес и (для моста — GitHub-токен вместо ключа).
     var isConfigured: Bool {
-        !apiKey.trimmingCharacters(in: .whitespaces).isEmpty && hasValidURL
+        isBridge || !apiKey.trimmingCharacters(in: .whitespaces).isEmpty && hasValidURL
     }
 
     var hasValidURL: Bool { Settings.isValidURL(baseURL) }

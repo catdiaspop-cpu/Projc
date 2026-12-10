@@ -29,6 +29,15 @@ final class AppStore: ObservableObject {
     /// Текст последнего неудавшегося запроса — для кнопки «повторить».
     private(set) var lastFailedPrompt: String?
 
+    /// GitHub-токен из входа — им приложение представляется мосту.
+    private static let githubKeychain = "github-token"
+
+    /// Чем авторизуемся: вписанный ключ, а на мосте — GitHub-токен.
+    private var authToken: String {
+        let key = settings.apiKey.trimmingCharacters(in: .whitespaces)
+        return key.isEmpty ? Keychain.get(Self.githubKeychain) : key
+    }
+
     private enum Keys {
         static let chats = "agentchat.chats.v1"
         static let active = "agentchat.active.v1"
@@ -232,10 +241,10 @@ final class AppStore: ObservableObject {
         defer { modelsRefreshing = false }
 
         let useBase = (base ?? settings.baseURL).trimmedTrailingSlashes
-        let useKey = key ?? settings.apiKey
+        let useKey = (key ?? settings.apiKey).isEmpty ? authToken : (key ?? settings.apiKey)
         guard !useKey.trimmingCharacters(in: .whitespaces).isEmpty,
               let url = URL(string: useBase + "/models") else {
-            errorText = "Нужны адрес и ключ"
+            errorText = "Сначала подключи GitHub"
             return
         }
 
@@ -281,7 +290,9 @@ final class AppStore: ObservableObject {
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError.badResponse }
         guard (200..<300).contains(http.statusCode) else {
-            throw APIError.status(http.statusCode)
+            // 401 без объяснения — это и был наш главный баг.
+            // Мост теперь всегда пишет причину, поэтому показываем её.
+            throw APIError.status(http.statusCode, await Self.serverMessage(bytes))
         }
 
         var buffer = ""
@@ -330,8 +341,7 @@ final class AppStore: ObservableObject {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer " + settings.apiKey.trimmingCharacters(in: .whitespaces),
-                         forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer " + authToken, forHTTPHeaderField: "Authorization")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 120
         request.httpBody = try JSONEncoder().encode(payload)
@@ -354,7 +364,7 @@ final class AppStore: ObservableObject {
     static func shortReason(_ error: Error) -> String {
         if let api = error as? APIError {
             switch api {
-            case .status(let code): return "шлюз ответил HTTP \(code)"
+            case .status(let code, _): return "мост ответил HTTP \(code)"
             case .badURL: return "некорректный адрес API"
             case .badResponse: return "неожиданный ответ шлюза"
             }
@@ -375,10 +385,22 @@ final class AppStore: ObservableObject {
             switch api {
             case .badURL:
                 return "Адрес API выглядит некорректно.\n\nПроверь Base URL — для agentrouter это `https://agentrouter.org/v1`."
-            case .status(let code):
+            case .status(let code, let detail):
+                if let detail, !detail.isEmpty {
+                    switch code {
+                    case 401:
+                        return "401 — мост не пустил.\n\n\(detail)\n\nЧто делать: настройки → «Войти через GitHub» под владельцем окружения, затем «Проверить связь»."
+                    case 404:
+                        return "404 — по этому адресу никто не слушает.\n\n\(detail)\n\nЧто делать: настройки → «Пересоздать окружение с нуля»."
+                    case 502:
+                        return "502 — мост жив, но шлюз отказал.\n\n\(detail)"
+                    default:
+                        return "HTTP \(code).\n\n\(detail)"
+                    }
+                }
                 switch code {
                 case 401:
-                    return "401 — шлюз не принял клиента.\n\nagentrouter пускает только клиентов из белого списка: codex, claude-code, antigravity, opencode. Браузер и обычные HTTP-запросы он отсекает.\n\nОбходной путь: поднимать запрос через мост на сервере, где живёт один из этих клиентов."
+                    return "401 — мост не принял токен.\n\nЧаще всего это значит: сессия моста не знает ключ шлюза либо вход выполнен под другим GitHub-аккаунтом. Открой настройки → «Проверить связь»: там будет точная причина. Если причина неясна — «Пересоздать окружение с нуля»."
                 case 403:
                     return "403 — доступ запрещён. Возможно, ограничение по региону или группе аккаунта."
                 case 404:
@@ -518,7 +540,24 @@ struct StreamChunk: Decodable {
 enum APIError: Error {
     case badURL
     case badResponse
-    case status(Int)
+    /// HTTP-код и то, что сервер сам написал в error.message (если написал).
+    case status(Int, String? = nil)
+}
+
+extension APIError {
+    /// Тело отказа читаем один раз и достаём `error.message` — мост теперь
+    /// всегда объясняет 401 словами, и эти слова надо показать, а не терять.
+    private static func serverMessage(_ bytes: URLSession.AsyncBytes) async -> String? {
+        var text = ""
+        var iter = bytes.makeAsyncIterator()
+        while text.utf8.count < 4096, let line = try? await iter.next() { text += line }
+        guard let data = text.data(using: .utf8), !data.isEmpty else { return nil }
+        struct Envelope: Decodable {
+            struct Inner: Decodable { let message: String? }
+            let error: Inner?
+        }
+        return (try? JSONDecoder().decode(Envelope.self, from: data))?.error?.message
+    }
 }
 
 // ── Мелкие удобства ──────────────────────────────────────────

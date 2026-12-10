@@ -18,6 +18,18 @@ struct SettingsScreen: View {
     @State private var rebuilding = false
     @State private var cloudNote: String?
 
+    /// Мост принимает GitHub-токен, ключ шлюза ему не нужен.
+    private var isBridgeAddress: Bool {
+        (URL(string: baseURL.trimmingCharacters(in: .whitespaces))?.host ?? "").hasSuffix("app.github.dev")
+    }
+
+    /// Если ключ вписан, а мост ещё не знает его — сначала отдаём ключ мосту.
+    private func pushKeyIfNeeded(_ address: String) async {
+        let key = apiKey.trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty, let base = URL(string: address) else { return }
+        try? await GitHubCodespaces.configure(token: cloud.token, baseURL: base, key: key, model: model)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -31,7 +43,7 @@ struct SettingsScreen: View {
                                 .field()
                         }
 
-                        fieldRow("API-ключ", hint: "создаётся в консоли agentrouter") {
+                        fieldRow("API-ключ", hint: "через мост не нужен — там вход по GitHub") {
                             HStack(spacing: 8) {
                                 Group {
                                     if revealKey {
@@ -155,7 +167,8 @@ struct SettingsScreen: View {
                                     .foregroundStyle(Theme.textMute)
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(store.modelsRefreshing || apiKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                                .disabled(store.modelsRefreshing
+                                          || (!isBridgeAddress && apiKey.trimmingCharacters(in: .whitespaces).isEmpty))
                             }
                         }
                     }
@@ -264,7 +277,7 @@ struct SettingsScreen: View {
                             Task {
                                 rebuilding = true
                                 cloudNote = nil
-                                if let address = await cloud.bootBridge(recreate: true) {
+                                if let address = await cloud.connect(apiKey: store.settings.apiKey, model: store.settings.model, recreate: true) {
                                     store.settings.baseURL = address + "/v1"
                                     cloudNote = "Окружение создано заново, адрес подставлен в Base URL."
                                 } else if let health = cloud.health {
@@ -517,8 +530,18 @@ struct SettingsScreen: View {
         defer { probing = false }
 
         let base = baseURL.trimmingCharacters(in: .whitespaces).trimmedTrailingSlashes
-        guard !apiKey.trimmingCharacters(in: .whitespaces).isEmpty else {
-            probe = ProbeResult(ok: false, title: "Нет ключа", detail: "Вставь API-ключ agentrouter в поле выше.")
+        // На мосте авторизуемся GitHub-токеном: ключ шлюза живёт внутри codespace.
+        let bridgeToken = isBridgeAddress ? Keychain.get("github-token") : ""
+        let token = apiKey.trimmingCharacters(in: .whitespaces).isEmpty ? bridgeToken
+                                                                        : apiKey.trimmingCharacters(in: .whitespaces)
+        guard !token.isEmpty else {
+            probe = ProbeResult(
+                ok: false,
+                title: isBridgeAddress ? "Нужен вход через GitHub" : "Нет ключа",
+                detail: isBridgeAddress
+                    ? "Мост пускает по GitHub-токену. Войди через GitHub на экране «Окружение» — и повтори проверку."
+                    : "Вставь API-ключ agentrouter в поле выше."
+            )
             return
         }
         guard let url = URL(string: base + "/models") else {
@@ -526,8 +549,7 @@ struct SettingsScreen: View {
             return
         }
         var request = URLRequest(url: url)
-        request.setValue("Bearer " + apiKey.trimmingCharacters(in: .whitespaces),
-                         forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 25
 
         do {
@@ -541,10 +563,12 @@ struct SettingsScreen: View {
                     detail: ids.isEmpty ? "Список моделей пуст" : "Доступно: " + ids.joined(separator: ", ")
                 )
             } else if code == 401 {
+                // Мост объясняет причину сам: берём его текст, а не выдумываем свой.
+                let said = (try? JSONDecoder().decode(ErrorEnvelope.self, from: data))?.error?.message
                 probe = ProbeResult(
                     ok: false,
-                    title: "401 — клиент не принят",
-                    detail: "agentrouter пускает только клиентов из белого списка (codex, claude-code, antigravity, opencode). Обычные запросы отсекаются — нужен мост на сервере."
+                    title: "401 — мост не пустил",
+                    detail: said ?? "Токен не подошёл. Войди через GitHub под владельцем окружения и повтори."
                 )
             } else {
                 probe = ProbeResult(ok: false, title: "HTTP \(code)", detail: "Сервер ответил отказом.")
@@ -602,4 +626,13 @@ struct ProbeCard: View {
 struct ModelsResponse: Decodable {
     struct Item: Decodable { let id: String }
     let data: [Item]
+}
+
+/// Ответ моста на отказ: `{ error: { message, code } }`.
+struct ErrorEnvelope: Decodable {
+    struct Inner: Decodable {
+        let message: String?
+        let code: String?
+    }
+    let error: Inner?
 }

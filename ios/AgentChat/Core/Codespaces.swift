@@ -95,6 +95,24 @@ enum BridgeHealth: Equatable {
 enum GitHubCodespaces {
     static let port = 8080
 
+    /// Ключ шлюза на мост: мост запишет его в server/.env и сам будет им
+    /// ходить в agentrouter. В приложении ключ после этого не нужен.
+    static func configure(token: String, baseURL: URL, key: String, model: String?) async throws {
+        var request = URLRequest(url: baseURL.appendingPathComponent("api/config"))
+        request.httpMethod = "POST"
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 25
+        var body: [String: Any] = ["key": key]
+        if let model, !model.isEmpty { body["model"] = model }
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw GitHubError.badResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw GitHubError.status(http.statusCode, readable(String(data: data, encoding: .utf8) ?? ""))
+        }
+    }
+
     private static func request(_ path: String, method: String = "GET", token: String,
                                 body: [String: Any]? = nil) -> URLRequest {
         var request = URLRequest(url: URL(string: "https://api.github.com" + path)!)
