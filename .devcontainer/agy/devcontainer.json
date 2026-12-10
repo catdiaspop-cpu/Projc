@@ -1,33 +1,20 @@
 {
   "name": "chat + agy",
-
   "image": "mcr.microsoft.com/devcontainers/javascript-node:20",
-
   "postCreateCommand": "bash .devcontainer/agy/setup.sh",
-
   "mounts": [
     "source=agy-gemini-config,target=/home/node/.gemini,type=volume"
   ],
-
   "remoteEnv": {
     "PATH": "/home/node/.local/bin:${containerEnv:PATH}"
   },
-
   "forwardPorts": [8080],
   "portsAttributes": {
     "8080": {
       "label": "chat bridge",
-      "onAutoForward": "notify",
-      "visibility": "public"
+      "onAutoForward": "silent",
+      "visibility": "private"
     }
   },
-
-  "customizations": {
-    "vscode": {
-      "extensions": [],
-      "settings": {
-        "terminal.integrated.defaultProfile.linux": "bash"
-      }
-    }
-  }
+  "postStartCommand": "bash .devcontainer/agy/start-bridge.sh"
 }

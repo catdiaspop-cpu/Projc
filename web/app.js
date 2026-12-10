@@ -23,6 +23,24 @@
     toast: $('toast'),
   };
 
+  /** Настройки из ссылки вида #s=<base64 json>.
+   *  Позволяет не вводить адрес с ключом руками: start.sh печатает такую ссылку. */
+  function readHashConfig() {
+    const m = location.hash.match(/[#&]s=([A-Za-z0-9_-]+)/);
+    if (!m) return null;
+    try {
+      const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+      const pad = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      const conf = JSON.parse(decodeURIComponent(escape(atob(pad))));
+      if (!conf || typeof conf !== 'object' || !conf.base) return null;
+      return {
+        base: String(conf.base),
+        key: String(conf.key || ''),
+        model: String(conf.model || DEFAULT_CFG.model),
+      };
+    } catch { return null; }
+  }
+
   const state = {
     cfg: loadCfg(),
     sessions: loadSessions(),
@@ -834,13 +852,22 @@
   }
 
   /* ── Старт ─────────────────────────────────────────── */
+  const hashCfg = readHashConfig();
+  if (hashCfg) {
+    state.cfg = Object.assign({}, state.cfg, hashCfg);
+    saveCfg();
+    // убираем ключ из адресной строки и истории
+    history.replaceState(null, '', location.pathname + location.search);
+    setTimeout(() => toast('Настройки получены по ссылке', 2600), 300);
+  }
+
   setConnState();
   if (!state.activeId && state.sessions.length) state.activeId = state.sessions[0].id;
   render();
   renderSessions();
   autosize();
 
-  if (!state.cfg.key) {
+  if (!state.cfg.key && !hashCfg) {
     setTimeout(() => {
       openSettings();
       toast('Вставь ключ agentrouter, чтобы начать');
