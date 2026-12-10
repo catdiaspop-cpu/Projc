@@ -67,7 +67,7 @@ fi
 
 # короткая диагностика: видно, каким драйвером пойдут запросы
 curl -fsS "http://127.0.0.1:$PORT/health" 2>/dev/null \
-  | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const j=JSON.parse(s);console.log("драйвер:",j.driver,"| codex:",j.codex,"| модель:",j.model)}catch{}})' \
+  | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const j=JSON.parse(s);console.log("драйвер:",j.driver,"| codex:",j.codex,"| модель:",j.model);console.log("ключ шлюза:",j.configured?"есть":"нет — приложение пришлёт его само");console.log("владелец:",j.owner)}catch{}})' \
   || true
 
 # ── 5. постоянный адрес ────────────────────────────────────

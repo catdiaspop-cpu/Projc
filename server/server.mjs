@@ -55,6 +55,9 @@ const EXTRA    = (process.env.AGY_ARGS || '').split(' ').filter(Boolean);
 const DRIVER   = process.env.DRIVER || '';            // codex | agy | passthrough | auto
 const CODEX_BIN = process.env.CODEX_BIN || 'codex';
 const CODEX_HOME_DIR = process.env.CODEX_HOME || (process.env.HOME + '/.codex');
+/* Кто владелец окружения. Codespaces сам кладёт GITHUB_USER — им и
+   ограничиваем вход, чтобы чужой GitHub-аккаунт не пользовался мостом. */
+const OWNER = process.env.GH_TOKEN || process.env.GITHUB_USER || '';
 
 const log = (...a) => console.error('[bridge]', ...a);
 const uid = () => 'chatcmpl-' + randomUUID().replace(/-/g, '').slice(0, 29);
@@ -95,7 +98,7 @@ async function whoIs(req) {
   if (!key) return { kind: 'none' };
   if (key === API_KEY) return { kind: 'gateway' };
   if (TOKEN && key === TOKEN) return { kind: 'bridge' };
-  if (process.env.GH_TOKEN && key === process.env.GH_TOKEN) return { kind: 'bridge' };
+  if (OWNER && key === OWNER) return { kind: 'bridge' };
   if (/^(gh[pousr]_|github_pat_)/.test(key)) {
     const login = await githubLogin(key);
     if (login) return { kind: 'github', login };
@@ -524,7 +527,7 @@ const server = http.createServer(async (req, res) => {
       base: BASE,
       driver: DRIVER || 'auto',
       codex: _codexCache === null ? 'не проверялся' : (_codexCache ? 'есть' : 'нет'),
-      owner: process.env.GH_TOKEN || 'любой GitHub-аккаунт',
+      owner: OWNER || 'любой GitHub-аккаунт',
       auth: API_KEY ? 'ключ шлюза есть, вход по GitHub-токену' : 'ключа шлюза нет — пришли его на /api/config',
     });
   }
@@ -540,13 +543,13 @@ const server = http.createServer(async (req, res) => {
     // поэтому приложение, вошедшее через GitHub, получало 401.
     if (API_KEY) {
       const who = await whoIs(req);
-      const owner = process.env.GH_TOKEN && who.kind === 'github' && who.login === process.env.GH_TOKEN;
+      const owner = OWNER && who.kind === 'github' && who.login === OWNER;
       const allowed = owner || who.kind === 'gateway' || who.kind === 'bridge';
       if (!allowed) {
         return send(res, 401, {
           error: {
             message: who.kind === 'github'
-              ? 'Ключ уже задан, а окружение принадлежит ' + (process.env.GH_TOKEN || 'другому аккаунту') +
+              ? 'Ключ уже задан, а окружение принадлежит ' + (OWNER || 'другому аккаунту') +
                 '. Войди под владельцем окружения или сотри его и создай заново.'
               : 'Мост уже настроен другим ключом',
             code: 'config_locked',
@@ -582,12 +585,12 @@ const server = http.createServer(async (req, res) => {
 
   // Кто пришёл: ключ шлюза, внутренний пароль, GitHub-токен владельца или чужой.
   const who = await whoIs(req);
-  const isOwner = !process.env.GH_TOKEN || who.login === process.env.GH_TOKEN;
+  const isOwner = !OWNER || who.login === OWNER;
 
   if (who.kind === 'github' && !isOwner) {
     return send(res, 401, {
       error: {
-        message: 'Окружение принадлежит ' + process.env.GH_TOKEN + ', а вход выполнен под ' + who.login +
+        message: 'Окружение принадлежит ' + OWNER + ', а вход выполнен под ' + who.login +
                  '. Выйди из GitHub в приложении и войди под владельцем окружения.',
         code: 'wrong_owner',
       },
@@ -789,6 +792,6 @@ server.listen(PORT, '0.0.0.0', () => {
   log(`мост поднят на 0.0.0.0:${PORT}`);
   log(`модель: ${MODEL}, режим: ${MODE}`);
   if (!TOKEN) log('BRIDGE_TOKEN не задан — вход только по GitHub-токену');
-  if (!process.env.GH_TOKEN) log('владелец окружения неизвестен: приму любой GitHub-токен');
+  if (!OWNER) log('владелец окружения неизвестен: приму любой GitHub-токен');
   if (!API_KEY) log('ВНИМАНИЕ: ключа шлюза нет — его пришлют на /api/config');
 });
