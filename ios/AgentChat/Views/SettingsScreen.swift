@@ -350,14 +350,16 @@ struct SettingsScreen: View {
 
                         // Список всех окружений: видно, что накопилось.
                         // Удалять их иначе пришлось бы через сайт GitHub.
-                        if cloud.isSignedIn, cloud.all.count > 1 {
+                        if cloud.isSignedIn, !cloud.all.isEmpty {
                             Button {
                                 withAnimation(.easeOut(duration: 0.2)) { showCodespaces.toggle() }
                             } label: {
                                 HStack(spacing: 7) {
                                     Image(systemName: showCodespaces ? "chevron.up" : "chevron.down")
                                         .font(.system(size: 10, weight: .bold))
-                                    Text("Все окружения · \(cloud.all.count)")
+                                    Text(cloud.all.count > 1
+                                         ? "Все окружения · \(cloud.all.count)"
+                                         : "Окружения · \(cloud.all.count)")
                                         .font(.system(size: 12.5))
                                     Spacer()
                                     if showCodespaces {

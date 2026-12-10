@@ -536,32 +536,6 @@ const server = http.createServer(async (req, res) => {
 
   /* Самоуничтожение: даже если в приложении что-то сломалось, окружение можно
      удалить отсюда. Токен читаем из окружения Codespaces — руками не нужен. */
-  /* Диагностика для приложения: видно, что с мостом, не открывая терминал. */
-  if (path === '/api/diag' && req.method === 'GET') {
-    const fs = await import('node:fs');
-    const pathMod = await import('node:path');
-    const here = pathMod.dirname(new URL(import.meta.url).pathname);
-    const tail = (file, lines) => {
-      try {
-        const text = fs.readFileSync(pathMod.join(here, file), 'utf8');
-        return text.split('\n').slice(-lines).join('\n');
-      } catch { return ''; }
-    };
-    return send(res, 200, {
-      bridge: 'agent-chat',
-      node: process.version,
-      uptime: Math.round(process.uptime()),
-      port: PORT,
-      driver: DRIVER || 'auto',
-      codex: _codexCache === null ? 'не проверялся' : (_codexCache ? 'есть' : 'нет'),
-      configured: Boolean(API_KEY),
-      owner: OWNER || 'неизвестен',
-      codespace: process.env.CODESPACE_NAME || '',
-      bridgeLog: tail('bridge.log', 40),
-      bootstrapLog: tail('bootstrap.log', 25),
-    });
-  }
-
   if (path === '/api/delete' && req.method === 'GET') {
     // без токена — только страница с кнопкой, ничего не удаляем
     const name = process.env.CODESPACE_NAME || process.env.GITHUB_CODESPACE_NAME || '?';
@@ -694,6 +668,32 @@ const server = http.createServer(async (req, res) => {
 
 /* Всё, что доступно уже авторизованному клиенту. */
 async function handleAuthed(req, res, path) {
+  /* Диагностика для приложения: видно, что с мостом, не открывая терминал. */
+  if (path === '/api/diag' && req.method === 'GET') {
+    const fs = await import('node:fs');
+    const pathMod = await import('node:path');
+    const here = pathMod.dirname(new URL(import.meta.url).pathname);
+    const tail = (file, lines) => {
+      try {
+        const text = fs.readFileSync(pathMod.join(here, file), 'utf8');
+        return text.split('\n').slice(-lines).join('\n');
+      } catch { return ''; }
+    };
+    return send(res, 200, {
+      bridge: 'agent-chat',
+      node: process.version,
+      uptime: Math.round(process.uptime()),
+      port: PORT,
+      driver: DRIVER || 'auto',
+      codex: _codexCache === null ? 'не проверялся' : (_codexCache ? 'есть' : 'нет'),
+      configured: Boolean(API_KEY),
+      owner: OWNER || 'неизвестен',
+      codespace: process.env.CODESPACE_NAME || '',
+      bridgeLog: tail('bridge.log', 40),
+      bootstrapLog: tail('bootstrap.log', 25),
+    });
+  }
+
   if (path === '/v1/models' && req.method === 'GET') {
     /* Раньше здесь в ответ подставлялся список от agentrouter.org/v1/models.
        Из-за этого в приложении появлялись модели, которых в группе нет:

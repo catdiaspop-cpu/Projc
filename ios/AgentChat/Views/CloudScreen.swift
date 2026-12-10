@@ -453,6 +453,51 @@ struct CloudScreen: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            if cloud.isSignedIn, !cloud.all.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Окружения аккаунта")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.textMute)
+                    ForEach(cloud.all) { item in
+                        HStack(spacing: 7) {
+                            Circle()
+                                .fill(item.isRunning ? Theme.mint : Theme.textMute.opacity(0.5))
+                                .frame(width: 5, height: 5)
+                            Text(item.name)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(Theme.textDim)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 4)
+                            Text(item.stateTitle)
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(Theme.textMute)
+                            Button {
+                                Task { _ = await cloud.remove(name: item.name) }
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(Theme.rose)
+                                    .frame(width: 26, height: 26)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(cloud.busy)
+                        }
+                    }
+                    if let error = cloud.lastError {
+                        Text(error)
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.rose)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Theme.panel.opacity(0.5))
+                )
+            }
+
             if let address = cloud.bridgeAPI {
                 HStack(spacing: 8) {
                     Image(systemName: "link")
