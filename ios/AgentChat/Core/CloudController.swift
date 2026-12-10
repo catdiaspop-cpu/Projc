@@ -191,7 +191,10 @@ final class CloudController: ObservableObject {
             codespace = mine.first(where: { $0.state.lowercased() == "available" })
                 ?? mine.first
                 ?? list.first
-            if let c = codespace, c.state.lowercased() == "available" { phase = .ready }
+            // ВАЖНО: «codespace запущен» ≠ «мост отвечает». Раньше здесь
+            // ставилось ready по одному лишь состоянию контейнера, и статус
+            // зелёный вспыхивал раньше, чем мост успевал подняться.
+            if let c = codespace, c.state.lowercased() == "available" { phase = .signedIn }
             logStatus()
         }
     }
@@ -347,17 +350,19 @@ final class CloudController: ObservableObject {
             // 404 здесь значит «порт не проброшен», и это надо показать честно.
             if bootGeneration == generation { phase = .starting(label: "мост поднимается") }
             var last: BridgeHealth = .unreachable
-            for attempt in 0..<15 {
+            // Первый старт ставит зависимости (минуты), поэтому ждём дольше.
+            for attempt in 0..<24 {
                 try Task.checkCancellation()
                 last = await GitHubCodespaces.probeBridge(baseURL: base, timeout: 12)
                 health = last
                 if last.isBridge { break }   // живой-но-не-мост ещё может «дорасти»
                 // первые попытки 404/недоступности — это нормально: контейнер ещё стартует
-                try? await Task.sleep(nanoseconds: attempt < 4 ? 5_000_000_000 : 8_000_000_000)
+                let pause: UInt64 = attempt < 6 ? 5_000_000_000 : 10_000_000_000
+                try? await Task.sleep(nanoseconds: pause)
             }
 
             busy = false
-            if last.isOK {
+            if last.isBridge {
                 needsRebuild = false
                 phase = .ready
                 Haptics.success()
@@ -431,7 +436,7 @@ final class CloudController: ObservableObject {
                 return
             }
             guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                diagnostic = "Мост ответил не JSON — это не наше окружение."
+                diagnostic = "По адресу ответило что-то не наше (не JSON от моста).\n\nСамая частая причина: на порту 8080 висит заглушка GitHub, потому что внутри контейнера мост не запустился. Нажми «Пересоздать окружение с нуля», затем «Диагностика моста» ещё раз."
                 return
             }
             var lines: [String] = []
@@ -458,9 +463,11 @@ final class CloudController: ObservableObject {
         defer { busy = false }
         let result = await GitHubCodespaces.probeBridge(baseURL: base)
         health = result
-        needsRebuild = !result.isOK
-        if result.isOK {
+        needsRebuild = !result.isBridge
+        if result.isBridge {
             phase = .ready
+        } else if case .aliveNotBridge = result {
+            phase = .failed(Self.explainHealth(result))
         } else if case .failed = phase {
             // причину уже объяснили — не затираем её
         } else {

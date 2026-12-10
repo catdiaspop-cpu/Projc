@@ -58,6 +58,7 @@ const CODEX_HOME_DIR = process.env.CODEX_HOME || (process.env.HOME + '/.codex');
 /* Кто владелец окружения. Codespaces сам кладёт GITHUB_USER — им и
    ограничиваем вход, чтобы чужой GitHub-аккаунт не пользовался мостом. */
 const OWNER = process.env.GH_TOKEN || process.env.GITHUB_USER || '';
+const STARTED = Date.now();
 
 const log = (...a) => console.error('[bridge]', ...a);
 const uid = () => 'chatcmpl-' + randomUUID().replace(/-/g, '').slice(0, 29);
@@ -520,7 +521,8 @@ const server = http.createServer(async (req, res) => {
   if (path === '/health') {
     return send(res, 200, {
       bridge: 'agent-chat',
-      version: 2,
+      version: 3,
+      startedAt: new Date(STARTED).toISOString(),
       ok: true,
       configured: Boolean(API_KEY),
       model: MODEL,

@@ -415,7 +415,7 @@ struct CloudScreen: View {
                 }
             }
 
-            if case .starting(let label) = cloud.phase {
+            if case .starting(let label) = cloud.phase, cloud.busy {
                 HStack(spacing: 8) {
                     ProgressView().tint(Theme.textDim).scaleEffect(0.8)
                     Text("Поднимаю: \(label)…")

@@ -441,7 +441,10 @@ struct SettingsScreen: View {
                                 cloudNote = nil
                                 if let address = await cloud.connect(apiKey: store.settings.apiKey, model: store.settings.model, recreate: true) {
                                     applyBridgeAddress(address)
-                                    cloudNote = "Окружение создано заново, Base URL заменён на \(address)."
+                                    await cloud.recheck()
+                                    cloudNote = cloud.health?.isBridge == true
+                                        ? "Окружение создано заново, мост отвечает. Base URL заменён на \(address)."
+                                        : "Окружение создано, но мост пока не отвечает: \(cloud.health?.title ?? "нет ответа"). Подожди минуту и нажми «Проверить подключение»."
                                 } else if let health = cloud.health {
                                     cloudNote = CloudController.explainHealth(health)
                                 }
