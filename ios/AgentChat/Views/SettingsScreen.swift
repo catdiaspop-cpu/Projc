@@ -18,6 +18,12 @@ struct SettingsScreen: View {
     @State private var rebuilding = false
     @State private var cloudNote: String?
 
+    /// Короткий адрес моста для строки статуса.
+    private var bridgeHost: String {
+        let host = URL(string: baseURL.trimmingCharacters(in: .whitespaces))?.host ?? baseURL
+        return host.replacingOccurrences(of: ".app.github.dev", with: "@gh")
+    }
+
     /// Мост принимает GitHub-токен, ключ шлюза ему не нужен.
     private var isBridgeAddress: Bool {
         (URL(string: baseURL.trimmingCharacters(in: .whitespaces))?.host ?? "").hasSuffix("app.github.dev")
@@ -267,13 +273,23 @@ struct SettingsScreen: View {
                             )
                         }
 
+                        // Что реально ответил мост: видно и адрес, и код.
+                        if let health = cloud.health {
+                            cloudRow(
+                                title: "Мост",
+                                value: "\(health.shortTitle) · \(bridgeHost)",
+                                icon: health.isOK ? "bolt.horizontal.fill" : "exclamationmark.triangle.fill",
+                                tint: health.isOK ? Theme.mint : Theme.amber
+                            )
+                        }
+
                         Button {
                             Task {
                                 rebuilding = true
                                 cloudNote = nil
                                 if let address = await cloud.connect(apiKey: store.settings.apiKey, model: store.settings.model, recreate: true) {
-                                    store.settings.baseURL = address + "/v1"
-                                    cloudNote = "Окружение создано заново, адрес подставлен в Base URL."
+                                    applyBridgeAddress(address)
+                                    cloudNote = "Окружение создано заново, Base URL заменён на \(address)."
                                 } else if let health = cloud.health {
                                     cloudNote = CloudController.explainHealth(health)
                                 }
@@ -493,6 +509,18 @@ struct SettingsScreen: View {
     }
 
     // ── Сохранение ──────────────────────────────────────────
+    /// Мост вернул адрес — сразу подставляем его и в поле, и в живые настройки,
+    /// чтобы чат начал ходить по новому адресу, не дожидаясь «Сохранить».
+    private func applyBridgeAddress(_ address: String) {
+        let full = address.trimmedTrailingSlashes + "/v1"
+        baseURL = full
+        if store.settings.baseURL != full {
+            var next = store.settings
+            next.baseURL = full
+            store.settings = next
+        }
+    }
+
     private func save() {
         let trimmedBase = baseURL.trimmingCharacters(in: .whitespaces).trimmedTrailingSlashes
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespaces)
@@ -510,7 +538,12 @@ struct SettingsScreen: View {
 
         var next = store.settings
         next.baseURL = trimmedBase
-        next.apiKey = trimmedKey
+        // На мосте ключ не нужен: вход идёт по GitHub-токену. Пустое поле
+        // не должно затирать сохранённый ключ — иначе чат уходил в демо.
+        let bridge = (URL(string: trimmedBase)?.host ?? "").hasSuffix("app.github.dev")
+        if !trimmedKey.isEmpty || !bridge {
+            next.apiKey = trimmedKey
+        }
         next.model = finalModel
         next.systemPrompt = systemPrompt
         store.settings = next

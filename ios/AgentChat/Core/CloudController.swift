@@ -37,6 +37,10 @@ final class CloudController: ObservableObject {
     @Published private(set) var log: [String] = []
 
     private var pollTask: Task<Void, Never>?
+    /// Номер текущей попытки подъёма. Запоздалое сообщение о шаге от прошлой
+    /// попытки не должно перетирать «готово» — из-за этого статус залипал
+    /// на «мост поднимается» уже после 200 от /health.
+    private var bootGeneration = 0
     private let keychainAccount = "github-token"
 
     var token: String { Keychain.get(keychainAccount) }
@@ -191,6 +195,8 @@ final class CloudController: ObservableObject {
     func bootBridge(recreate: Bool = false) async -> String? {
         guard isSignedIn, !busy else { return bridgeAddress }
         busy = true
+        bootGeneration += 1
+        let generation = bootGeneration
         phase = .creating
 
         let parts = repoFullName.split(separator: "/")
@@ -211,7 +217,11 @@ final class CloudController: ObservableObject {
             phase = .starting(label: created.stateTitle)
 
             let ready = try await GitHubCodespaces.waitUntilReady(token: token, name: created.name) { label in
-                Task { @MainActor in self.phase = .starting(label: label) }
+                Task { @MainActor in
+                    // только если это всё ещё наша попытка и мы действительно ждём
+                    guard self.bootGeneration == generation, self.busy else { return }
+                    self.phase = .starting(label: label)
+                }
             }
             codespace = ready
 
@@ -229,7 +239,7 @@ final class CloudController: ObservableObject {
 
             // ждём не «на глаз», а по факту: пока /health не ответит 200.
             // 404 здесь значит «порт не проброшен», и это надо показать честно.
-            phase = .starting(label: "мост поднимается")
+            if bootGeneration == generation { phase = .starting(label: "мост поднимается") }
             var last: BridgeHealth = .unreachable
             for attempt in 0..<15 {
                 try Task.checkCancellation()
@@ -280,7 +290,7 @@ final class CloudController: ObservableObject {
         case .http(404):
             return "GitHub отвечает 404: внутри codespace на порту 8080 никто не слушает. Обычно это значит, что окружение собрано без нашего devcontainer. Нажми «Пересобрать окружение» — оно создастся заново из репозитория."
         case .http(401):
-            return "Мост жив, но просит ключ: впиши ключ agentrouter в настройках чата."
+            return "Мост жив, но не принял вход по GitHub. Выйди из GitHub и войди заново — и убедись, что вход выполнен под владельцем codespace."
         case .http(let code):
             return "Мост ответил HTTP \(code)."
         case .unreachable:
@@ -296,7 +306,13 @@ final class CloudController: ObservableObject {
         let result = await GitHubCodespaces.probeBridge(baseURL: base)
         health = result
         needsRebuild = !result.isOK
-        if result.isOK { phase = .ready }
+        if result.isOK {
+            phase = .ready
+        } else if case .failed = phase {
+            // причину уже объяснили — не затираем её
+        } else {
+            phase = .failed(Self.explainHealth(result))
+        }
     }
 
     // ── Ошибки по-человечески ───────────────────────────────

@@ -349,6 +349,15 @@ struct CloudScreen: View {
         }
     }
 
+    /// Мост вернул адрес — сразу делаем его рабочим адресом чата.
+    /// Иначе адрес оставался старым: приложение уже готово, а ходит не туда.
+    private func apply(_ address: String) {
+        var next = store.settings
+        next.baseURL = address.trimmedTrailingSlashes + "/v1"
+        store.settings = next
+        Haptics.success()
+    }
+
     // ── Вошли ───────────────────────────────────────────────
     private var signedInCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -452,7 +461,7 @@ struct CloudScreen: View {
                     Task {
                         Haptics.tap()
                         if let address = await cloud.connect(apiKey: store.settings.apiKey, model: store.settings.model) {
-                            store.settings.baseURL = address + "/v1"
+                            apply(address)
                             store.errorText = nil
                         }
                     }
@@ -468,7 +477,7 @@ struct CloudScreen: View {
                         Task {
                             Haptics.tap()
                             if let address = await cloud.connect(apiKey: store.settings.apiKey, model: store.settings.model, recreate: true) {
-                                store.settings.baseURL = address + "/v1"
+                                apply(address)
                             }
                         }
                     } label: {
@@ -517,7 +526,7 @@ struct CloudScreen: View {
                     Task {
                         Haptics.tap()
                         if let address = await cloud.connect(apiKey: store.settings.apiKey, model: store.settings.model, recreate: true) {
-                            store.settings.baseURL = address + "/v1"
+                            apply(address)
                         }
                     }
                 } label: {

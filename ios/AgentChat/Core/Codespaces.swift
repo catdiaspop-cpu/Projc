@@ -76,6 +76,17 @@ enum BridgeHealth: Equatable {
 
     var isOK: Bool { if case .ok = self { return true }; return false }
 
+    /// Короткая подпись для строки статуса: «200 · драйвер codex».
+    var shortTitle: String {
+        switch self {
+        case .ok(let driver, _, _): return "отвечает · \(driver)"
+        case .http(401): return "401 · не пускает"
+        case .http(404): return "404 · порт не проброшен"
+        case .http(let code): return "HTTP \(code)"
+        case .unreachable: return "нет связи"
+        }
+    }
+
     var title: String {
         switch self {
         case .ok(let driver, let codex, let model):
