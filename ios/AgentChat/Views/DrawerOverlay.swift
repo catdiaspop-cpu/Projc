@@ -1,0 +1,157 @@
+import SwiftUI
+
+/// Выдвижная панель со списком чатов.
+struct DrawerOverlay: View {
+    @EnvironmentObject private var store: AppStore
+    @Binding var isOpen: Bool
+    @State private var offset: CGFloat = 0
+
+    private var width: CGFloat { min(UIScreen.main.bounds.width * 0.82, 330) }
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            // затемнение
+            Color.black.opacity(0.55)
+                .ignoresSafeArea()
+                .onTapGesture { close() }
+
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text("Чаты")
+                        .font(.system(size: 22, weight: .bold, design: .rounded))
+                        .foregroundStyle(Theme.text)
+                    Spacer()
+                    Button(action: close) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Theme.textMute)
+                            .frame(width: 32, height: 32)
+                            .background(Circle().fill(Theme.panel))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
+
+                Button {
+                    _ = store.newChat()
+                    close()
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13, weight: .bold))
+                        Text("Новый чат")
+                            .font(.system(size: 15, weight: .semibold))
+                        Spacer()
+                    }
+                    .foregroundStyle(Theme.text)
+                    .padding(.horizontal, 14)
+                    .frame(height: 46)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Theme.panel)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(Theme.stroke, lineWidth: 1)
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 10)
+
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(store.chats) { chat in
+                            ChatRow(
+                                chat: chat,
+                                isActive: chat.id == store.activeChatID,
+                                onSelect: { store.select(chat.id); close() },
+                                onDelete: { withAnimation(.easeOut(duration: 0.2)) { store.delete(chat.id) } }
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                }
+
+                Spacer(minLength: 0)
+
+                HStack(spacing: 6) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 10))
+                    Text("сборка 0.3 · нативная")
+                        .font(.system(size: 10.5))
+                }
+                .foregroundStyle(Theme.textMute)
+                .padding(.horizontal, 18)
+                .padding(.bottom, 18)
+            }
+            .frame(width: width)
+            .frame(maxHeight: .infinity)
+            .background(
+                Theme.bgSoft
+                    .overlay(alignment: .trailing) {
+                        Rectangle().fill(Theme.stroke).frame(width: 1)
+                    }
+                    .ignoresSafeArea()
+            )
+            .offset(x: offset)
+            .gesture(
+                DragGesture()
+                    .onChanged { value in
+                        offset = min(0, value.translation.width)
+                    }
+                    .onEnded { value in
+                        if value.translation.width < -80 { close() } else { withAnimation(.spring(response: 0.3)) { offset = 0 } }
+                    }
+            )
+        }
+    }
+
+    private func close() {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.9)) { isOpen = false }
+    }
+}
+
+struct ChatRow: View {
+    let chat: Chat
+    let isActive: Bool
+    let onSelect: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onSelect) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(chat.displayTitle)
+                        .font(.system(size: 14.5, weight: isActive ? .semibold : .regular))
+                        .foregroundStyle(isActive ? Theme.text : Theme.textDim)
+                        .lineLimit(1)
+                    if !chat.messages.isEmpty {
+                        Text("\(chat.messages.count) сообщ.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textMute)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onDelete) {
+                Image(systemName: "trash")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textMute.opacity(0.7))
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(isActive ? Theme.panelHigh : .clear)
+        )
+    }
+}

@@ -1,0 +1,341 @@
+import Foundation
+import SwiftUI
+
+// ─────────────────────────────────────────────────────────────
+//  Один поток для всего состояния: настройки, чаты, стриминг.
+//  Экраны остаются тонкими, логика живёт здесь.
+// ─────────────────────────────────────────────────────────────
+
+@MainActor
+final class AppStore: ObservableObject {
+
+    // ── Публичное состояние ──────────────────────────────────
+    @Published var settings: Settings {
+        didSet { persistSettings() }
+    }
+    @Published var chats: [Chat] = []
+    @Published var activeChatID: UUID?
+    @Published var isStreaming = false
+    @Published var errorText: String?
+    @Published var demoMode = false
+
+    // ── Служебное ────────────────────────────────────────────
+    private var streamTask: Task<Void, Never>?
+
+    private enum Keys {
+        static let chats = "agentchat.chats.v1"
+        static let active = "agentchat.active.v1"
+        static let cfg = "agentchat.settings.v1"
+        static let keychainAccount = "agentrouter-key"
+    }
+
+    init() {
+        // настройки: несекретная часть в UserDefaults, ключ — в Keychain
+        var loaded = Settings()
+        if let data = UserDefaults.standard.data(forKey: Keys.cfg),
+           let decoded = try? JSONDecoder().decode(Settings.self, from: data) {
+            loaded = decoded
+        }
+        loaded.apiKey = Keychain.get(Keys.keychainAccount)
+        self.settings = loaded
+
+        if let data = UserDefaults.standard.data(forKey: Keys.chats),
+           let decoded = try? JSONDecoder().decode([Chat].self, from: data) {
+            chats = decoded
+        }
+        if let raw = UserDefaults.standard.string(forKey: Keys.active),
+           let id = UUID(uuidString: raw) {
+            activeChatID = id
+        }
+        if chats.isEmpty { _ = newChat() }
+    }
+
+    // ── Текущий чат ──────────────────────────────────────────
+    var activeChat: Chat? {
+        guard let id = activeChatID else { return nil }
+        return chats.first { $0.id == id }
+    }
+
+    var messages: [ChatMessage] { activeChat?.messages ?? [] }
+
+    var activeIndex: Int? {
+        guard let id = activeChatID else { return nil }
+        return chats.firstIndex { $0.id == id }
+    }
+
+    // ── Управление чатами ────────────────────────────────────
+    @discardableResult
+    func newChat() -> UUID {
+        let chat = Chat()
+        chats.insert(chat, at: 0)
+        activeChatID = chat.id
+        persistChats()
+        return chat.id
+    }
+
+    func select(_ id: UUID) {
+        activeChatID = id
+        persistChats()
+    }
+
+    func delete(_ id: UUID) {
+        chats.removeAll { $0.id == id }
+        if activeChatID == id { activeChatID = chats.first?.id }
+        if chats.isEmpty { _ = newChat() }
+        persistChats()
+    }
+
+    func renameActive(title: String) {
+        guard let i = activeIndex else { return }
+        chats[i].title = title
+        persistChats()
+    }
+
+    func clearActive() {
+        guard let i = activeIndex else { return }
+        chats[i].messages.removeAll()
+        chats[i].title = ""
+        persistChats()
+    }
+
+    // ── Отправка ─────────────────────────────────────────────
+    func send(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isStreaming else { return }
+        guard activeIndex != nil else { return }
+
+        var index = activeIndex!
+        chats[index].messages.append(ChatMessage(role: .user, text: trimmed))
+        if chats[index].title.isEmpty {
+            chats[index].title = String(trimmed.prefix(42)).replacingOccurrences(of: "\n", with: " ")
+        }
+        chats[index].messages.append(ChatMessage(role: .assistant, text: "", model: settings.model))
+        persistChats()
+
+        let replyIndex = chats[index].messages.count - 1
+        isStreaming = true
+        errorText = nil
+
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.streamReply(replyAt: (index, replyIndex))
+            } catch is CancellationError {
+                self.appendSuffix("\n\n_остановлено_", at: (index, replyIndex))
+            } catch {
+                let message = Self.explain(error)
+                self.patch(at: (index, replyIndex)) { msg in
+                    msg.text = message
+                    msg.isError = true
+                }
+            }
+            self.isStreaming = false
+            self.persistChats()
+        }
+    }
+
+    func stop() {
+        streamTask?.cancel()
+        streamTask = nil
+        isStreaming = false
+    }
+
+    private func streamReply(replyAt position: (Int, Int)) async throws {
+        // демо-режим: показываем, как это выглядит, без сети и ключа
+        if demoMode || !settings.isConfigured {
+            let sample = Demo.text()
+            var shown = ""
+            for chunk in sample.chunked(into: 3) {
+                try Task.checkCancellation()
+                try await Task.sleep(nanoseconds: 28_000_000)
+                shown += chunk
+                self.patch(at: position) { $0.text = shown }
+            }
+            return
+        }
+
+        let payload = OpenAIRequest(
+            model: settings.model,
+            messages: requestMessages(),
+            stream: true,
+            temperature: 0.7
+        )
+        let request = try buildRequest(payload)
+
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else { throw APIError.badResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw APIError.status(http.statusCode)
+        }
+
+        var buffer = ""
+        var collected = ""
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            guard line.hasPrefix("data:") else { continue }
+            let chunk = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            if chunk.isEmpty || chunk == "[DONE]" { continue }
+            guard let data = chunk.data(using: .utf8),
+                  let delta = try? JSONDecoder().decode(StreamChunk.self, from: data) else { continue }
+            if let piece = delta.choices.first?.delta.content, !piece.isEmpty {
+                collected += piece
+                buffer = collected
+                self.patch(at: position) { $0.text = buffer }
+            }
+        }
+
+        if collected.isEmpty {
+            self.patch(at: position) { msg in
+                msg.text = "Модель вернула пустой ответ."
+                msg.isError = true
+            }
+        }
+    }
+
+    private func requestMessages() -> [WireMessage] {
+        var out: [WireMessage] = []
+        if !settings.systemPrompt.trimmingCharacters(in: .whitespaces).isEmpty {
+            out.append(WireMessage(role: "system", content: settings.systemPrompt))
+        }
+        for m in messages where !m.isError && !m.isEmpty {
+            out.append(WireMessage(role: m.role.rawValue, content: m.text))
+        }
+        return out
+    }
+
+    private func buildRequest(_ payload: OpenAIRequest) throws -> URLRequest {
+        guard let url = URL(string: settings.baseURL.trimmedTrailingSlashes + "/chat/completions") else {
+            throw APIError.badURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer " + settings.apiKey.trimmingCharacters(in: .whitespaces),
+                         forHTTPHeaderField: "Authorization")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = 120
+        request.httpBody = try JSONEncoder().encode(payload)
+        return request
+    }
+
+    // ── Правка сообщений ─────────────────────────────────────
+    private func patch(at position: (Int, Int), _ change: (inout ChatMessage) -> Void) {
+        let (chatIndex, msgIndex) = position
+        guard chats.indices.contains(chatIndex),
+              chats[chatIndex].messages.indices.contains(msgIndex) else { return }
+        change(&chats[chatIndex].messages[msgIndex])
+    }
+
+    private func appendSuffix(_ suffix: String, at position: (Int, Int)) {
+        patch(at: position) { $0.text += suffix }
+    }
+
+    // ── Ошибки по-человечески ────────────────────────────────
+    static func explain(_ error: Error) -> String {
+        if let api = error as? APIError {
+            switch api {
+            case .badURL:
+                return "Адрес API выглядит некорректно.\n\nПроверь Base URL — для agentrouter это `https://agentrouter.org/v1`."
+            case .status(let code):
+                switch code {
+                case 401:
+                    return "401 — шлюз не принял клиента.\n\nagentrouter пускает только клиентов из белого списка: codex, claude-code, antigravity, opencode. Браузер и обычные HTTP-запросы он отсекает.\n\nОбходной путь: поднимать запрос через мост на сервере, где живёт один из этих клиентов."
+                case 403:
+                    return "403 — доступ запрещён. Возможно, ограничение по региону или группе аккаунта."
+                case 404:
+                    return "404 — путь не найден. Проверь, что в Base URL есть `/v1`."
+                case 429:
+                    return "429 — слишком много запросов или закончилась квота на этот период."
+                case 402:
+                    return "402 — на аккаунте закончился баланс."
+                case 503:
+                    return "503 — нет доступных каналов для этой модели. Проверь название или выбери другую."
+                default:
+                    return "Ошибка шлюза: HTTP \(code)."
+                }
+            case .badResponse:
+                return "Неожиданный ответ от шлюза."
+            }
+        }
+        if let url = error as? URLError {
+            switch url.code {
+            case .notConnectedToInternet:
+                return "Нет подключения к интернету."
+            case .timedOut:
+                return "Шлюз не ответил вовремя."
+            case .cannotFindHost, .cannotConnectToHost:
+                return "Не удалось соединиться с адресом из настроек."
+            case .secureConnectionFailed:
+                return "Ошибка защищённого соединения (TLS)."
+            default:
+                return "Сеть: \(url.localizedDescription)"
+            }
+        }
+        return error.localizedDescription
+    }
+
+    // ── Сохранение ───────────────────────────────────────────
+    private func persistSettings() {
+        Keychain.set(settings.apiKey, for: Keys.keychainAccount)
+        var safe = settings
+        safe.apiKey = ""   // в UserDefaults ключ не пишем
+        if let data = try? JSONEncoder().encode(safe) {
+            UserDefaults.standard.set(data, forKey: Keys.cfg)
+        }
+    }
+
+    private func persistChats() {
+        if let data = try? JSONEncoder().encode(chats) {
+            UserDefaults.standard.set(data, forKey: Keys.chats)
+        }
+        UserDefaults.standard.set(activeChatID?.uuidString ?? "", forKey: Keys.active)
+    }
+}
+
+// ── Транспорт ────────────────────────────────────────────────
+struct WireMessage: Codable {
+    let role: String
+    let content: String
+}
+
+struct OpenAIRequest: Codable {
+    let model: String
+    let messages: [WireMessage]
+    let stream: Bool
+    let temperature: Double
+}
+
+struct StreamChunk: Decodable {
+    struct Choice: Decodable {
+        struct Delta: Decodable { let content: String? }
+        let delta: Delta
+    }
+    let choices: [Choice]
+}
+
+enum APIError: Error {
+    case badURL
+    case badResponse
+    case status(Int)
+}
+
+// ── Мелкие удобства ──────────────────────────────────────────
+extension String {
+    var trimmedTrailingSlashes: String {
+        var s = self.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasSuffix("/") { s.removeLast() }
+        return s
+    }
+
+    func chunked(into size: Int) -> [String] {
+        guard size > 0 else { return [self] }
+        var result: [String] = []
+        var index = startIndex
+        while index < endIndex {
+            let next = self.index(index, offsetBy: size, limitedBy: endIndex) ?? endIndex
+            result.append(String(self[index..<next]))
+            index = next
+        }
+        return result
+    }
+}

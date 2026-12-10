@@ -1,0 +1,64 @@
+name: Build iOS app
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Версия Xcode
+        run: xcodebuild -version
+
+      - name: Установить XcodeGen
+        run: brew install xcodegen
+
+      - name: Сгенерировать проект
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Собрать неподписанное приложение
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project AgentChat.xcodeproj \
+            -scheme AgentChat \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log | tail -60
+
+      - name: Собрать IPA
+        working-directory: ios
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          echo "app: $APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry AgentChat.ipa Payload
+          ls -lh AgentChat.ipa
+          # символические ссылки внутри .app ломают установку — проверим
+          find Payload -type l | head -5
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AgentChat-ipa
+          path: ios/AgentChat.ipa
+          retention-days: 30
+
+      - name: Лог при ошибке
+        if: failure()
+        run: tail -120 ios/build.log || true
