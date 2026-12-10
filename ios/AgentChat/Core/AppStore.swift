@@ -112,6 +112,13 @@ final class AppStore: ObservableObject {
     func send(_ text: String, isRetry: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isStreaming else { return }
+
+        // не настроено и демо выключено — не отправляем «в пустоту»
+        guard settings.isConfigured || demoMode else {
+            errorText = "Сначала подключение в настройках"
+            Haptics.error()
+            return
+        }
         guard activeIndex != nil else { return }
 
         var index = activeIndex!
@@ -189,15 +196,21 @@ final class AppStore: ObservableObject {
 
     /// Забрать список моделей у шлюза: в настройках это одна кнопка,
     /// а не ручной ввод названия.
-    func refreshModels() async {
+    func refreshModels(base: String? = nil, key: String? = nil) async {
         guard !modelsRefreshing else { return }
         modelsRefreshing = true
         defer { modelsRefreshing = false }
-        guard settings.isConfigured,
-              let url = URL(string: settings.baseURL.trimmedTrailingSlashes + "/models") else { return }
+
+        let useBase = (base ?? settings.baseURL).trimmedTrailingSlashes
+        let useKey = key ?? settings.apiKey
+        guard !useKey.trimmingCharacters(in: .whitespaces).isEmpty,
+              let url = URL(string: useBase + "/models") else {
+            errorText = "Нужны адрес и ключ"
+            return
+        }
 
         var request = URLRequest(url: url)
-        request.setValue("Bearer " + settings.apiKey, forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer " + useKey.trimmingCharacters(in: .whitespaces), forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 20
         do {
             let (data, response) = try await URLSession.shared.data(for: request)

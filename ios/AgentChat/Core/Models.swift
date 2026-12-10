@@ -35,9 +35,18 @@ struct Settings: Codable, Equatable {
     var model: String = "gpt-6.2-astra"
     var systemPrompt: String = ""
 
-    /// Ключ хранится в Keychain, но демо-режим можно включить и без него.
+    /// Для запросов нужны и ключ, и рабочий адрес.
     var isConfigured: Bool {
-        !apiKey.trimmingCharacters(in: .whitespaces).isEmpty && URL(string: baseURL) != nil
+        !apiKey.trimmingCharacters(in: .whitespaces).isEmpty && hasValidURL
+    }
+
+    var hasValidURL: Bool {
+        guard let url = URL(string: baseURL.trimmingCharacters(in: .whitespaces)),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.host?.isEmpty == false
+        else { return false }
+        return true
     }
 
     var host: String {

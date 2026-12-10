@@ -128,7 +128,14 @@ struct SettingsScreen: View {
                                 }
 
                                 Button {
-                                    Task { await store.refreshModels() }
+                                    Task {
+                                        // берём значения прямо из полей — иначе кнопка
+                                        // бесполезна, пока не нажали «Сохранить»
+                                        await store.refreshModels(
+                                            base: baseURL.trimmingCharacters(in: .whitespaces).trimmedTrailingSlashes,
+                                            key: apiKey.trimmingCharacters(in: .whitespaces)
+                                        )
+                                    }
                                 } label: {
                                     HStack(spacing: 7) {
                                         if store.modelsRefreshing {
@@ -143,7 +150,7 @@ struct SettingsScreen: View {
                                     .foregroundStyle(Theme.textMute)
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(store.modelsRefreshing || !store.settings.isConfigured)
+                                .disabled(store.modelsRefreshing || apiKey.trimmingCharacters(in: .whitespaces).isEmpty)
                             }
                         }
                     }
@@ -219,17 +226,9 @@ struct SettingsScreen: View {
                         .foregroundStyle(Theme.textDim)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Сохранить") {
-                        store.settings = Settings(
-                            baseURL: baseURL.trimmingCharacters(in: .whitespaces),
-                            apiKey: apiKey.trimmingCharacters(in: .whitespaces),
-                            model: model,
-                            systemPrompt: systemPrompt
-                        )
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
-                    .tint(Theme.accent)
+                    Button("Сохранить") { save() }
+                        .fontWeight(.semibold)
+                        .tint(Theme.accent)
                 }
             }
         }
@@ -280,12 +279,42 @@ struct SettingsScreen: View {
         }
     }
 
+    // ── Сохранение ──────────────────────────────────────────
+    private func save() {
+        let trimmedBase = baseURL.trimmingCharacters(in: .whitespaces).trimmedTrailingSlashes
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespaces)
+        let pickedModel = model.trimmingCharacters(in: .whitespaces)
+
+        guard trimmedBase.hasValidURL else {
+            probe = ProbeResult(ok: false, title: "Адрес неверный",
+                                detail: "Нужен полный адрес вида https://agentrouter.org/v1 — со схемой и доменом.")
+            return
+        }
+        // пустая модель означает «первая доступная», а не 503 на шлюзе
+        let finalModel = pickedModel.isEmpty
+            ? (store.models.first ?? KnownModels.fallback[0])
+            : pickedModel
+
+        store.settings = Settings(
+            baseURL: trimmedBase,
+            apiKey: trimmedKey,
+            model: finalModel,
+            systemPrompt: systemPrompt
+        )
+        Haptics.success()
+        dismiss()
+    }
+
     // ── Проверка связи ──────────────────────────────────────
     private func runProbe() async {
         probing = true
         defer { probing = false }
 
         let base = baseURL.trimmingCharacters(in: .whitespaces).trimmedTrailingSlashes
+        guard !apiKey.trimmingCharacters(in: .whitespaces).isEmpty else {
+            probe = ProbeResult(ok: false, title: "Нет ключа", detail: "Вставь API-ключ agentrouter в поле выше.")
+            return
+        }
         guard let url = URL(string: base + "/models") else {
             probe = ProbeResult(ok: false, title: "Адрес некорректен", detail: "Base URL должен начинаться с https://")
             return

@@ -134,6 +134,30 @@ struct DrawerOverlay: View {
     }
 }
 
+private func plural(_ n: Int) -> String {
+    let tail = n % 100
+    if (11...14).contains(tail) { return "сообщений" }
+    switch n % 10 {
+    case 1: return "сообщение"
+    case 2, 3, 4: return "сообщения"
+    default: return "сообщений"
+    }
+}
+
+private func shortDate(_ date: Date) -> String {
+    let cal = Calendar.current
+    if cal.isDateInToday(date) {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f.string(from: date)
+    }
+    if cal.isDateInYesterday(date) { return "вчера" }
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "ru_RU")
+    f.dateFormat = "d MMM"
+    return f.string(from: date)
+}
+
 struct ChatRow: View {
     let chat: Chat
     let isActive: Bool
@@ -149,7 +173,7 @@ struct ChatRow: View {
                         .foregroundStyle(isActive ? Theme.text : Theme.textDim)
                         .lineLimit(1)
                     if !chat.messages.isEmpty {
-                        Text("\(chat.messages.count) сообщ.")
+                        Text("\(chat.messages.count) \(plural(chat.messages.count)) · \(shortDate(chat.createdAt))")
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.textMute)
                     }

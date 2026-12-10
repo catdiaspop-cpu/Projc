@@ -3,6 +3,7 @@ import SwiftUI
 struct ChatScreen: View {
     @EnvironmentObject private var store: AppStore
     @State private var draft = ""
+    @State private var copiedID: UUID?
     @FocusState private var inputFocused: Bool
 
     let onSettings: () -> Void
@@ -24,7 +25,8 @@ struct ChatScreen: View {
                                     message: message,
                                     streaming: store.isStreaming && message.id == store.messages.last?.id,
                                     isLast: message.id == store.messages.last?.id && !store.isStreaming,
-                                    onCopy: { UIPasteboard.general.string = message.text },
+                                    copied: copiedID == message.id,
+                                    onCopy: { copy(message) },
                                     onRegenerate: { store.regenerate() }
                                 )
                                 .id(message.id)
@@ -46,6 +48,7 @@ struct ChatScreen: View {
 
             Composer(draft: $draft, focused: $inputFocused, onSend: send, onStop: store.stop)
         }
+        // тост живёт под шапкой, а не поверх неё
         .overlay(alignment: .top) {
             if let error = store.errorText {
                 ErrorToast(
@@ -54,9 +57,36 @@ struct ChatScreen: View {
                     onRetry: { store.retryLast() },
                     onClose: { store.errorText = nil }
                 )
-                .padding(.top, 6)
+                .padding(.top, 52)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
+        }
+        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: store.errorText)
+        .task(id: store.errorText) {
+            // тост сам уходит, чтобы не заслонять чат
+            guard store.errorText != nil else { return }
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            if !Task.isCancelled { store.errorText = nil }
+        }
+        // свайп от левого края открывает список чатов
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 18)
+                .onEnded { value in
+                    if value.startLocation.x < 28, value.translation.width > 60 {
+                        Haptics.tap()
+                        onChats()
+                    }
+                }
+        )
+    }
+
+    private func copy(_ message: ChatMessage) {
+        UIPasteboard.general.string = message.text
+        Haptics.tap()
+        withAnimation(.easeOut(duration: 0.15)) { copiedID = message.id }
+        Task {
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            if copiedID == message.id { withAnimation { copiedID = nil } }
         }
     }
 
@@ -189,6 +219,10 @@ struct Composer: View {
                     .padding(.vertical, 9)
                     .padding(.leading, 4)
                     .submitLabel(.send)
+                    .onSubmit {
+                        guard canSend else { return }
+                        onSend(draft)
+                    }
 
                 if store.isStreaming {
                     Button(action: onStop) {

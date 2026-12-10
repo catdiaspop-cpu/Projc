@@ -52,6 +52,7 @@ struct RichText: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("\(i + 1).")
                             .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                            .frame(minWidth: 16, alignment: .trailing)
                             .foregroundStyle(Theme.accent.opacity(0.9))
                         inline(item).font(.system(size: 15.5))
                     }

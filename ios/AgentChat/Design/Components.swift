@@ -109,6 +109,7 @@ struct MessageBubble: View {
     let message: ChatMessage
     var streaming: Bool = false
     var isLast: Bool = false
+    var copied: Bool = false
     let onCopy: () -> Void
     var onRegenerate: () -> Void = {}
 
@@ -154,9 +155,10 @@ struct MessageBubble: View {
             if message.role == .assistant && !message.isEmpty && !streaming {
                 HStack(spacing: 14) {
                     Button(action: onCopy) {
-                        Label("копировать", systemImage: "doc.on.doc")
+                        Label(copied ? "скопировано" : "копировать",
+                              systemImage: copied ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 12))
-                            .foregroundStyle(Theme.textMute)
+                            .foregroundStyle(copied ? Theme.mint : Theme.textMute)
                     }
                     .buttonStyle(.plain)
                     if isLast && !message.isError {
