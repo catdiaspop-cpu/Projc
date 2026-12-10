@@ -40,8 +40,10 @@ struct Settings: Codable, Equatable {
         !apiKey.trimmingCharacters(in: .whitespaces).isEmpty && hasValidURL
     }
 
-    var hasValidURL: Bool {
-        guard let url = URL(string: baseURL.trimmingCharacters(in: .whitespaces)),
+    var hasValidURL: Bool { Settings.isValidURL(baseURL) }
+
+    static func isValidURL(_ raw: String) -> Bool {
+        guard let url = URL(string: raw.trimmingCharacters(in: .whitespaces)),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
               url.host?.isEmpty == false

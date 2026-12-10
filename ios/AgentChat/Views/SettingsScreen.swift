@@ -285,7 +285,7 @@ struct SettingsScreen: View {
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespaces)
         let pickedModel = model.trimmingCharacters(in: .whitespaces)
 
-        guard trimmedBase.hasValidURL else {
+        guard Settings.isValidURL(trimmedBase) else {
             probe = ProbeResult(ok: false, title: "Адрес неверный",
                                 detail: "Нужен полный адрес вида https://agentrouter.org/v1 — со схемой и доменом.")
             return
