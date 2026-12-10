@@ -79,42 +79,110 @@
     return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
-  /** Крошечный безопасный markdown: код, инлайн-код, жирный, курсив,
-   *  заголовки, списки, цитаты, ссылки. Всё экранируется до разбора. */
+  /** Безопасный mini-markdown: построчный разбор блоков + инлайн-разметка.
+   *  Всё экранируется до разбора, поэтому HTML из модели не исполняется. */
+  function renderInline(s) {
+    return s
+      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[\s(])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g,
+        '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+      .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g,
+        '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+  }
+
+  const isTableSep = (s) => /^\|?[\s:|-]+\|[\s:|-]*$/.test(s) && s.includes('-');
+
   function renderMarkdown(src) {
-    const blocks = [];
-    let text = src.replace(/```(\w*)\n?([\s\S]*?)```/g, (_, lang, code) => {
-      blocks.push('<pre><code>' + escapeHtml(code.replace(/\n$/, '')) + '</code></pre>');
-      return '\u0000B' + (blocks.length - 1) + '\u0000';
+    const codes = [];
+    let text = src.replace(/```[^\n]*\n?([\s\S]*?)```/g, (_, code) => {
+      codes.push(escapeHtml(code.replace(/\n$/, '')));   // код экранируем сразу
+      return '\u0000C' + (codes.length - 1) + '\u0000';
     });
 
     text = escapeHtml(text);
+    const lines = text.split('\n');
+    const out = [];
+    let i = 0;
 
-    text = text
-      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
-      .replace(/^######\s+(.+)$/gm, '<h3>$1</h3>')
-      .replace(/^#{1,5}\s+(.+)$/gm, '<h3>$1</h3>')
-      .replace(/^\s*&gt;\s?(.+)$/gm, '<blockquote>$1</blockquote>')
-      .replace(/^\s*[-*•]\s+(.+)$/gm, '<li>$1</li>')
-      .replace(/^\s*\d+[.)]\s+(.+)$/gm, '<li>$1</li>')
-      .replace(/^---+$/gm, '<hr>')
-      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-      .replace(/(^|[\s(])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-      .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+    const flushParagraph = (buf) => {
+      if (!buf.length) return;
+      out.push('<p>' + buf.map((l) => renderInline(l)).join('<br>') + '</p>');
+      buf.length = 0;
+    };
 
-    // группируем <li> в списки
-    text = text.replace(/(?:<li>[\s\S]*?<\/li>\s*)+/g, (m) => '<ul>' + m.replace(/\s+$/, '') + '</ul>');
+    let para = [];
+    while (i < lines.length) {
+      const raw = lines[i];
+      const t = raw.trim();
 
-    // абзацы
-    text = text.split(/\n{2,}/).map((chunk) => {
-      const t = chunk.trim();
-      if (!t) return '';
-      if (/^<(h3|ul|pre|blockquote|hr)/.test(t) || /^\u0000B\d+\u0000$/.test(t)) return t;
-      return '<p>' + t.replace(/\n/g, '<br>') + '</p>';
-    }).join('');
+      // блок кода
+      const codeRef = t.match(/^\u0000C(\d+)\u0000$/);
+      if (codeRef) {
+        flushParagraph(para);
+        out.push('<pre><code>' + codes[+codeRef[1]] + '</code></pre>');
+        i++; continue;
+      }
 
-    return text.replace(/\u0000B(\d+)\u0000/g, (_, i) => blocks[+i]);
+      if (!t) { flushParagraph(para); i++; continue; }
+
+      // заголовок
+      const h = t.match(/^#{1,6}\s+(.+)$/);
+      if (h) { flushParagraph(para); out.push('<h3>' + renderInline(h[1]) + '</h3>'); i++; continue; }
+
+      // горизонтальная линия
+      if (/^(-{3,}|\*{3,}|_{3,})$/.test(t)) { flushParagraph(para); out.push('<hr>'); i++; continue; }
+
+      // таблица
+      if (/^\|.*\|$/.test(t) && i + 1 < lines.length && isTableSep(lines[i + 1].trim())) {
+        flushParagraph(para);
+        const cells = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => renderInline(c.trim()));
+        const head = cells(t);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && /^\|.*\|$/.test(lines[i].trim())) { rows.push(cells(lines[i])); i++; }
+        out.push(
+          '<table><thead><tr>' + head.map((c) => '<th>' + c + '</th>').join('') + '</tr></thead><tbody>' +
+          rows.map((r) => '<tr>' + r.map((c) => '<td>' + c + '</td>').join('') + '</tr>').join('') +
+          '</tbody></table>'
+        );
+        continue;
+      }
+
+      // цитата
+      if (/^&gt;\s?/.test(t)) {
+        flushParagraph(para);
+        const q = [];
+        while (i < lines.length && /^\s*&gt;\s?/.test(lines[i])) {
+          q.push(lines[i].replace(/^\s*&gt;\s?/, ''));
+          i++;
+        }
+        out.push('<blockquote>' + q.map((l) => renderInline(l)).join('<br>') + '</blockquote>');
+        continue;
+      }
+
+      // список (маркированный или нумерованный)
+      const li = t.match(/^(?:[-*•]|\d+[.)])\s+(.+)$/);
+      if (li) {
+        flushParagraph(para);
+        const ordered = /^\d/.test(t);
+        const items = [];
+        while (i < lines.length) {
+          const m = lines[i].trim().match(/^(?:[-*•]|\d+[.)])\s+(.+)$/);
+          if (!m) break;
+          items.push('<li>' + renderInline(m[1]) + '</li>');
+          i++;
+        }
+        out.push((ordered ? '<ol>' : '<ul>') + items.join('') + (ordered ? '</ol>' : '</ul>'));
+        continue;
+      }
+
+      para.push(t);
+      i++;
+    }
+    flushParagraph(para);
+    return out.join('');
   }
 
   const timeStr = (ts) => new Date(ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
