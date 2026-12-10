@@ -35,6 +35,8 @@ final class CloudController: ObservableObject {
     @Published var clientIDField: String = ""
     /// Короткие пометки о шагах подключения: видно, где именно застряли.
     @Published private(set) var log: [String] = []
+    /// Все codespace аккаунта: видно, что накопилось, и можно удалить лишние.
+    @Published private(set) var all: [Codespace] = []
 
     private var pollTask: Task<Void, Never>?
     /// Номер текущей попытки подъёма. Запоздалое сообщение о шаге от прошлой
@@ -179,11 +181,70 @@ final class CloudController: ObservableObject {
     // ── Codespaces ──────────────────────────────────────────
     func refreshCodespaces() async {
         guard isSignedIn else { return }
-        if let all = try? await GitHubCodespaces.list(token: token) {
+        if let list = try? await GitHubCodespaces.list(token: token) {
+            all = list
             let target = repoFullName.lowercased()
-            codespace = all.first { ($0.repository ?? "").lowercased() == target } ?? all.first
+            let mine = list.filter { ($0.repository ?? "").lowercased() == target }
+            // предпочитаем работающий: остановленный не спасёт от «мост не отвечает»
+            codespace = mine.first(where: { $0.state.lowercased() == "available" })
+                ?? mine.first
+                ?? list.first
             if let c = codespace, c.state.lowercased() == "available" { phase = .ready }
+            logStatus()
         }
+    }
+
+    /// Одна строка о том, что нашлось: сколько всего окружений и какое выбрано.
+    private func logStatus() {
+        guard !all.isEmpty else { log = ["окружений нет"]; return }
+        var lines = ["окружений: \(all.count)"]
+        if let c = codespace {
+            lines.append("выбрано: \(c.name) · \(c.stateTitle)")
+        }
+        log = lines
+    }
+
+    /// Удалить любое окружение аккаунта по имени. Если удалили текущее —
+    /// сразу подхватываем следующее, чтобы не остаться с мёртвым адресом.
+    @discardableResult
+    func remove(name: String) async -> Bool {
+        guard isSignedIn else { return false }
+        busy = true
+        defer { busy = false }
+        do {
+            try await GitHubCodespaces.delete(token: token, name: name)
+            Haptics.success()
+        } catch {
+            phase = .failed(Self.explain(error))
+            Haptics.error()
+            return false
+        }
+        let wasCurrent = codespace?.name == name
+        await refreshCodespaces()
+        if wasCurrent {
+            health = nil
+            needsRebuild = false
+            phase = .signedIn
+        }
+        return true
+    }
+
+    /// Снести всё лишнее у этого репозитория и оставить одно рабочее.
+    func removeAllForRepo() async -> Int {
+        guard isSignedIn else { return 0 }
+        let target = repoFullName.lowercased()
+        let victims = all.filter { ($0.repository ?? "").lowercased() == target }
+        var removed = 0
+        for item in victims {
+            if (try? await GitHubCodespaces.delete(token: token, name: item.name)) != nil { removed += 1 }
+        }
+        codespace = nil
+        health = nil
+        needsRebuild = false
+        phase = .signedIn
+        await refreshCodespaces()
+        Haptics.success()
+        return removed
     }
 
     /// Один шаг для пользователя: поднять окружение, отдать мосту ключ шлюза

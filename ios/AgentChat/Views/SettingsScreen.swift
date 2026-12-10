@@ -18,6 +18,8 @@ struct SettingsScreen: View {
     @State private var confirmWipe = false
     @State private var rebuilding = false
     @State private var cloudNote: String?
+    @State private var showCodespaces = false
+    @State private var confirmDeleteAll = false
 
     /// Что подставлять в Base URL: живой кодспейс важнее того, что введено руками.
     private var addressForCopy: String? {
@@ -325,10 +327,64 @@ struct SettingsScreen: View {
                         if let codespace = cloud.codespace {
                             cloudRow(
                                 title: "Codespace",
-                                value: "\(codespace.name.prefix(18))… · \(codespace.stateTitle)",
+                                value: "\(codespace.name.prefix(20))… · \(codespace.stateTitle)",
                                 icon: "server.rack",
                                 tint: codespace.isRunning ? Theme.mint : Theme.textMute
                             )
+                        }
+
+                        // Список всех окружений: видно, что накопилось.
+                        // Удалять их иначе пришлось бы через сайт GitHub.
+                        if cloud.isSignedIn, cloud.all.count > 1 {
+                            Button {
+                                withAnimation(.easeOut(duration: 0.2)) { showCodespaces.toggle() }
+                            } label: {
+                                HStack(spacing: 7) {
+                                    Image(systemName: showCodespaces ? "chevron.up" : "chevron.down")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text("Все окружения · \(cloud.all.count)")
+                                        .font(.system(size: 12.5))
+                                    Spacer()
+                                    if showCodespaces {
+                                        Text("свернуть").font(.system(size: 11)).foregroundStyle(Theme.textMute)
+                                    }
+                                }
+                                .foregroundStyle(Theme.textDim)
+                            }
+                            .buttonStyle(.plain)
+
+                            if showCodespaces {
+                                VStack(spacing: 0) {
+                                    ForEach(cloud.all) { item in
+                                        codespaceRow(item)
+                                        if item.id != cloud.all.last?.id {
+                                            Divider().overlay(Theme.stroke)
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(
+                                    RoundedRectangle(cornerRadius: Theme.R.field, style: .continuous)
+                                        .fill(Color(hex: 0x0A0E15))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: Theme.R.field, style: .continuous)
+                                                .strokeBorder(Theme.stroke, lineWidth: 1)
+                                        )
+                                )
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+
+                                Button {
+                                    confirmDeleteAll = true
+                                } label: {
+                                    Label("Удалить все окружения этого репозитория",
+                                          systemImage: "trash.slash")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.rose)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(cloud.busy)
+                            }
                         }
 
                         // Что реально ответил мост: видно и адрес, и код.
@@ -494,6 +550,21 @@ struct SettingsScreen: View {
             } message: {
                 Text("Действие необратимо: переписка и вложенные файлы удалятся с устройства.")
             }
+            .confirmationDialog("Удалить все окружения этого репозитория?",
+                                isPresented: $confirmDeleteAll, titleVisibility: .visible) {
+                Button("Удалить все", role: .destructive) {
+                    Task {
+                        cloudNote = "Удаляю окружения…"
+                        let count = await cloud.removeAllForRepo()
+                        cloudNote = count > 0
+                            ? "Удалено окружений: \(count). Теперь можно создать новое."
+                            : "Удалять было нечего."
+                    }
+                }
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("Файлы внутри окружений пропадут. Чаты и вложения на телефоне останутся.")
+            }
             .navigationTitle("Настройки")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -514,6 +585,42 @@ struct SettingsScreen: View {
             model = store.settings.model
             systemPrompt = store.settings.systemPrompt
         }
+    }
+
+    /// Одно окружение: имя, состояние, кнопка удаления.
+    private func codespaceRow(_ item: Codespace) -> some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(item.isRunning ? Theme.mint : Theme.textMute.opacity(0.6))
+                .frame(width: 6, height: 6)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.name)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(item.id == cloud.codespace?.id ? Theme.text : Theme.textDim)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("\(item.repository ?? "—") · \(item.stateTitle)")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.textMute)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Button {
+                Task {
+                    cloudNote = "Удаляю \(item.name)…"
+                    let ok = await cloud.remove(name: item.name)
+                    cloudNote = ok ? "Окружение \(item.name) удалено." : "Не получилось удалить \(item.name)."
+                }
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.rose)
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(.plain)
+            .disabled(cloud.busy)
+        }
+        .padding(.vertical, 6)
     }
 
     private func cloudRow(title: String, value: String, icon: String, tint: Color) -> some View {
@@ -645,12 +752,26 @@ struct SettingsScreen: View {
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let parsed = try? JSONDecoder().decode(ModelsResponse.self, from: data)
             if (200..<300).contains(code) {
-                let ids = (try? JSONDecoder().decode(ModelsResponse.self, from: data))?.data.map(\.id) ?? []
+                // 200 бывает и от заглушки GitHub: проверяем, что это наш мост.
+                guard let parsed, !parsed.isForeignPage else {
+                    probe = ProbeResult(
+                        ok: false,
+                        title: "\(code), но это не мост",
+                        detail: "По адресу отвечает что-то другое — обычно заглушка GitHub на пустом порту. Значит, внутри codespace мост не запущен: нажми «Пересоздать окружение с нуля»."
+                    )
+                    return
+                }
+                let ids = parsed.data.map(\.id)
+                if let warning = parsed.warning { cloudNote = warning }
+                let where_ = parsed.source == "gateway" ? "список от agentrouter" : "список от моста"
                 probe = ProbeResult(
-                    ok: true,
-                    title: "Связь есть · HTTP \(code)",
-                    detail: ids.isEmpty ? "Список моделей пуст" : "Доступно: " + ids.joined(separator: ", ")
+                    ok: !ids.isEmpty,
+                    title: ids.isEmpty ? "Мост жив, но моделей нет · \(code)" : "Связь есть · \(code) · \(where_)",
+                    detail: ids.isEmpty
+                        ? "Мост отвечает, но не знает ни одной модели. Обычно это значит, что он не получил ключ шлюза: нажми «Пересоздать окружение с нуля» и впиши ключ agentrouter в поле выше."
+                        : "Доступно: " + ids.joined(separator: ", ")
                 )
             } else if code == 401 {
                 // Мост объясняет причину сам: берём его текст, а не выдумываем свой.
@@ -716,6 +837,13 @@ struct ProbeCard: View {
 struct ModelsResponse: Decodable {
     struct Item: Decodable { let id: String }
     let data: [Item]
+    /// «gateway» или «bridge» — откуда пришёл список.
+    let source: String?
+    /// Текст предупреждения от моста, если шлюз не дал список.
+    let warning: String?
+
+    /// 200, но JSON не наш: так отвечает заглушка GitHub на пустом порту.
+    var isForeignPage: Bool { source == nil && warning == nil && data.isEmpty }
 }
 
 /// Ответ моста на отказ: `{ error: { message, code } }`.

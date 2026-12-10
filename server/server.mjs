@@ -519,6 +519,8 @@ const server = http.createServer(async (req, res) => {
 
   if (path === '/health') {
     return send(res, 200, {
+      bridge: 'agent-chat',
+      version: 2,
       ok: true,
       configured: Boolean(API_KEY),
       model: MODEL,
@@ -530,6 +532,55 @@ const server = http.createServer(async (req, res) => {
       owner: OWNER || 'любой GitHub-аккаунт',
       auth: API_KEY ? 'ключ шлюза есть, вход по GitHub-токену' : 'ключа шлюза нет — пришли его на /api/config',
     });
+  }
+
+  /* Самоуничтожение: даже если в приложении что-то сломалось, окружение можно
+     удалить отсюда. Токен читаем из окружения Codespaces — руками не нужен. */
+  if (path === '/api/delete' && req.method === 'GET') {
+    // без токена — только страница с кнопкой, ничего не удаляем
+    const name = process.env.CODESPACE_NAME || process.env.GITHUB_CODESPACE_NAME || '?';
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(`<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+      <body style="font:16px -apple-system,system-ui;background:#0B0F16;color:#E6EDF7;padding:28px;line-height:1.5">
+      <h2 style="margin:0 0 8px">Удалить это окружение?</h2>
+      <p style="color:#93A4BC">Codespace <b>${name}</b>. Файлы внутри пропадут, чаты в приложении останутся.</p>
+      <p><b>Нужен GitHub-токен</b> — без него удаление не пройдёт. Вставь его ниже.</p>
+      <input id=t placeholder="ghp_… или github_pat_…" style="width:100%;padding:12px;border-radius:10px;border:1px solid #22303F;background:#111826;color:#E6EDF7">
+      <p><button onclick="go()" style="margin-top:14px;padding:12px 18px;border-radius:12px;border:0;background:#E5484D;color:#fff;font-size:16px">Удалить окружение</button></p>
+      <pre id=out style="color:#93A4BC;white-space:pre-wrap"></pre>
+      <script>async function go(){
+        const t=document.getElementById('t').value.trim();
+        if(!t){document.getElementById('out').textContent='Сначала вставь токен';return}
+        document.getElementById('out').textContent='Удаляю…';
+        const r=await fetch('/api/delete',{method:'POST',headers:{authorization:'Bearer '+t}});
+        document.getElementById('out').textContent=await r.text();
+      }</script></body>`);
+    return;
+  }
+
+  if (path === '/api/delete' && req.method === 'POST') {
+    const who = await whoIs(req);
+    const allowed = who.kind === 'gateway' || who.kind === 'bridge' ||
+                    (who.kind === 'github' && (!OWNER || who.login === OWNER));
+    if (!allowed) {
+      return send(res, 401, {
+        error: { message: 'Удалять окружение может только его владелец.', code: 'not_owner' },
+      });
+    }
+    const name = process.env.CODESPACE_NAME || process.env.GITHUB_CODESPACE_NAME || '';
+    const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
+    if (!name) return send(res, 400, { error: { message: 'Это не Codespaces: имя окружения неизвестно.' } });
+    if (!token) return send(res, 400, { error: { message: 'Внутри окружения нет GitHub-токена для удаления.' } });
+
+    send(res, 202, { ok: true, deleting: name, hint: 'Окружение удаляется. Через минуту адрес перестанет отвечать.' });
+    const { execFile } = await import('node:child_process');
+    execFile('curl', ['-sS', '-X', 'DELETE', '-o', '/dev/null', '-w', '%{http_code}',
+                      '-H', 'Authorization: Bearer ' + token,
+                      '-H', 'Accept: application/vnd.github+json',
+                      '-H', 'User-Agent: agent-chat-bridge',
+                      'https://api.github.com/user/codespaces/' + name],
+      (err, out) => log('удаление окружения ' + name + ': ' + (err ? err.message : 'HTTP ' + String(out).trim())));
+    return;
   }
 
   // приём ключа с сайта: единственный шаг, который раньше делался в терминале
@@ -617,23 +668,41 @@ const server = http.createServer(async (req, res) => {
 /* Всё, что доступно уже авторизованному клиенту. */
 async function handleAuthed(req, res, path) {
   if (path === '/v1/models' && req.method === 'GET') {
-    // Если ключ уже есть — спрашиваем шлюз, что реально доступно этой группе.
-    if (API_KEY) {
-      try {
-        const r = await fetch(BASE.replace(/\/+$/, '') + '/v1/models', {
-          headers: { authorization: 'Bearer ' + API_KEY, 'user-agent': 'agent-chat-bridge/0.2' },
-        });
-        const j = await r.json().catch(() => null);
-        const data = (j?.data || []).map((m) => ({ id: m.id, object: 'model', owned_by: 'gateway' }));
-        if (data.length) return send(res, 200, { object: 'list', data });
-      } catch (e) {
-        log('список моделей шлюза недоступен:', e.message);
-      }
-    }
-    return send(res, 200, {
+    /* Раньше здесь в ответ подставлялся список от agentrouter.org/v1/models.
+       Из-за этого в приложении появлялись модели, которых в группе нет:
+       запрос по такой модели падал 503, а выглядело как «список не тот».
+       Теперь источник один: сам шлюз, и только его реальный ответ. */
+    const fallback = (ids) => send(res, 200, {
       object: 'list',
-      data: [{ id: MODEL, object: 'model', owned_by: 'agy-bridge' }],
+      data: ids.map((id) => ({ id, object: 'model', owned_by: 'agent-chat' })),
+      source: 'bridge',
     });
+
+    if (!API_KEY) return fallback([MODEL]);
+
+    try {
+      const r = await fetch(BASE.replace(/\/+$/, '') + '/v1/models', {
+        headers: { authorization: 'Bearer ' + API_KEY, 'user-agent': 'agent-chat-bridge/0.3' },
+      });
+      const raw = await r.text().catch(() => '');
+      const j = (() => { try { return JSON.parse(raw); } catch { return null; } })();
+      const ids = (j?.data || [])
+        .map((m) => (typeof m === 'string' ? m : m?.id))
+        .filter((id) => typeof id === 'string' && id.length > 0);
+      if (ids.length) return send(res, 200, { object: 'list', data: ids.map((id) => ({ id, object: 'model', owned_by: 'gateway' })), source: 'gateway' });
+
+      // Шлюз ответил, но без списка: не выдаём мусор, а говорим код и текст.
+      log('шлюз не дал список моделей: HTTP ' + r.status + ' ' + raw.slice(0, 200));
+      return send(res, r.status === 200 ? 200 : 502, {
+        object: 'list',
+        data: [{ id: MODEL, object: 'model', owned_by: 'agent-chat' }],
+        source: 'bridge',
+        warning: 'Шлюз не вернул список моделей (HTTP ' + r.status + '). Оставлена текущая модель.',
+      });
+    } catch (e) {
+      log('список моделей шлюза недоступен:', e.message);
+      return fallback([MODEL]);
+    }
   }
 
   // отладка: сырой поток agy как есть
