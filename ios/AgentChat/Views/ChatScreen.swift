@@ -95,9 +95,9 @@ struct ChatScreen: View {
             streaming: store.isStreaming && isLastMessage,
             isLast: isLastMessage && !store.isStreaming,
             copied: copiedID == message.id,
+            showTime: store.settings.showTimestamps,
             onCopy: { copy(message) },
-            onRegenerate: { store.regenerate() },
-            showTime: store.settings.showTimestamps
+            onRegenerate: { store.regenerate() }
         )
         .id(message.id)
     }
