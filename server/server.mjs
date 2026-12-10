@@ -20,7 +20,7 @@ const TIMEOUT  = Number(process.env.AGY_TIMEOUT_MS || 600000);
 const EXTRA    = (process.env.AGY_ARGS || '').split(' ').filter(Boolean);
 
 const log = (...a) => console.error('[bridge]', ...a);
-const uid = () => 'chatcmpl-' + randomUUID().slice(0, 24);
+const uid = () => 'chatcmpl-' + randomUUID().replace(/-/g, '').slice(0, 29);
 
 function authorized(req) {
   if (!TOKEN) return true;
@@ -145,12 +145,14 @@ function runAgy(prompt, { onText, onRaw, signal } = {}) {
       let obj;
       try { obj = JSON.parse(line); } catch { continue; }
 
-      const text = extractText(obj);
-      if (text) { streamed += text; onText?.(text); }
-
       if (looksFinal(obj)) {
+        // финальное событие: только запоминаем как запасной вариант,
+        // иначе текст задвоится с уже отправленным потоком
         const f = finalText(obj);
         if (f) finalChunk = f;
+      } else {
+        const text = extractText(obj);
+        if (text) { streamed += text; onText?.(text); }
       }
     }
   });
@@ -169,8 +171,13 @@ function runAgy(prompt, { onText, onRaw, signal } = {}) {
       if (rest) {
         try {
           const obj = JSON.parse(rest);
-          const t = extractText(obj) || (looksFinal(obj) ? finalText(obj) : '');
-          if (t) { streamed += t; onText?.(t); }
+          if (looksFinal(obj)) {
+            const f = finalText(obj);
+            if (f && !streamed) finalChunk = f;
+          } else {
+            const t = extractText(obj);
+            if (t) { streamed += t; onText?.(t); }
+          }
         } catch { /* недописанная строка — игнорируем */ }
       }
 
