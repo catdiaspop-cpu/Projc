@@ -25,7 +25,11 @@ final class CloudController: ObservableObject {
     @Published private(set) var login: String = ""
     @Published private(set) var codespace: Codespace?
     @Published var repoFullName: String = "catdiaspop-cpu/Projc"
-    @Published var devcontainerPath: String = ".devcontainer/agy/devcontainer.json"
+    /// Пусто = корневой .devcontainer/devcontainer.json: именно его видит Codespaces.
+    @Published var devcontainerPath: String = ""
+    @Published private(set) var health: BridgeHealth?
+    /// Нужно пересобрать окружение: мост внутри не отвечает.
+    @Published var needsRebuild = false
     @Published private(set) var busy = false
     /// client_id есть прямо в приложении: вписывается в настройках, не в сборке.
     @Published var clientIDField: String = ""
@@ -167,7 +171,7 @@ final class CloudController: ObservableObject {
 
     /// Поднять codex-окружение и вернуть адрес моста.
     @discardableResult
-    func bootBridge() async -> String? {
+    func bootBridge(recreate: Bool = false) async -> String? {
         guard isSignedIn, !busy else { return bridgeAddress }
         busy = true
         phase = .creating
@@ -183,7 +187,8 @@ final class CloudController: ObservableObject {
         do {
             let created = try await GitHubCodespaces.ensure(
                 token: token, owner: owner, repo: repo,
-                devcontainerPath: devcontainerPath.isEmpty ? nil : devcontainerPath
+                devcontainerPath: devcontainerPath.isEmpty ? nil : devcontainerPath,
+                recreate: recreate
             )
             codespace = created
             phase = .starting(label: created.stateTitle)
@@ -199,14 +204,37 @@ final class CloudController: ObservableObject {
                 return nil
             }
 
-            // мосту нужно время поднять процесс после старта контейнера
-            phase = .starting(label: "мост поднимается")
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard let base = ready.bridgeURL(port: GitHubCodespaces.port) else {
+                phase = .failed("Не смог собрать адрес моста")
+                busy = false
+                return nil
+            }
 
-            phase = .ready
+            // ждём не «на глаз», а по факту: пока /health не ответит 200.
+            // 404 здесь значит «порт не проброшен», и это надо показать честно.
+            phase = .starting(label: "мост поднимается")
+            var last: BridgeHealth = .unreachable
+            for attempt in 0..<15 {
+                try Task.checkCancellation()
+                last = await GitHubCodespaces.probeBridge(baseURL: base, timeout: 12)
+                health = last
+                if last.isOK { break }
+                // первые попытки 404/недоступности — это нормально: контейнер ещё стартует
+                try? await Task.sleep(nanoseconds: attempt < 4 ? 5_000_000_000 : 8_000_000_000)
+            }
+
             busy = false
-            Haptics.success()
-            return ready.bridgeURL(port: GitHubCodespaces.port)?.absoluteString
+            if last.isOK {
+                needsRebuild = false
+                phase = .ready
+                Haptics.success()
+                return base.absoluteString
+            }
+
+            needsRebuild = true
+            phase = .failed(Self.explainHealth(last))
+            Haptics.error()
+            return nil
         } catch {
             phase = .failed(Self.explain(error))
             busy = false
@@ -220,8 +248,38 @@ final class CloudController: ObservableObject {
         busy = true
         defer { busy = false }
         try? await GitHubCodespaces.stop(token: token, name: name)
+        health = nil
+        needsRebuild = false
         await refreshCodespaces()
         phase = .signedIn
+    }
+
+    /// 404 в Codespaces — самая частая и самая непонятная ошибка,
+    /// поэтому объясняем её отдельно, а не «HTTP 404».
+    static func explainHealth(_ health: BridgeHealth) -> String {
+        switch health {
+        case .ok:
+            return ""
+        case .http(404):
+            return "GitHub отвечает 404: внутри codespace на порту 8080 никто не слушает. Обычно это значит, что окружение собрано без нашего devcontainer. Нажми «Пересобрать окружение» — оно создастся заново из репозитория."
+        case .http(401):
+            return "Мост жив, но просит ключ: впиши ключ agentrouter в настройках чата."
+        case .http(let code):
+            return "Мост ответил HTTP \(code)."
+        case .unreachable:
+            return "Адрес не открывается. Проверь интернет и что codespace в состоянии «работает»."
+        }
+    }
+
+    /// Проверить текущий мост, не поднимая ничего.
+    func recheck() async {
+        guard let base = codespace?.bridgeURL(port: GitHubCodespaces.port) else { return }
+        busy = true
+        defer { busy = false }
+        let result = await GitHubCodespaces.probeBridge(baseURL: base)
+        health = result
+        needsRebuild = !result.isOK
+        if result.isOK { phase = .ready }
     }
 
     // ── Ошибки по-человечески ───────────────────────────────

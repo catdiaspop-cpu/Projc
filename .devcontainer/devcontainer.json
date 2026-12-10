@@ -1,0 +1,25 @@
+{
+  "name": "Agent Chat bridge (codex)",
+  // Один файл в корне: любое окружение из этого репозитория получает мост.
+  // Раньше конфиг лежал только в .devcontainer/agy/ и Codespaces его не видел —
+  // порт 8080 никто не пробрасывал, и приложение ловило 404 от GitHub.
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:20",
+  "features": {
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+  "postCreateCommand": "bash .devcontainer/agy/setup.sh",
+  "postStartCommand": "bash server/bootstrap.sh",
+  "forwardPorts": [8080],
+  "portsAttributes": {
+    "8080": {
+      "label": "agent bridge",
+      "onAutoForward": "silent",
+      "visibility": "public",
+      "protocol": "https"
+    }
+  },
+  "remoteEnv": {
+    "PATH": "/home/node/.local/bin:/home/node/.codex/bin:${containerEnv:PATH}",
+    "DRIVER": "codex"
+  }
+}

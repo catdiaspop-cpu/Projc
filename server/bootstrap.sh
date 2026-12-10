@@ -32,11 +32,23 @@ mkdir -p "$HOME/.gemini/antigravity-cli"
   printf '{\n  "modelProvider": "gemini"\n}\n' > "$HOME/.gemini/antigravity-cli/settings.json"
 ok "конфиг agy готов (режим API-ключа)"
 
-# ── 2. зависимости ─────────────────────────────────────────
+# ── 2. codex (поддерживаемый клиент agentrouter) ────────────
+# Без него мост уйдёт в passthrough и шлюз ответит 401.
+if command -v codex >/dev/null 2>&1; then
+  ok "codex: $(codex --version 2>/dev/null | head -1)"
+else
+  say "Ставлю codex CLI…"
+  npm install -g @openai/codex >/dev/null 2>&1 \
+    && ok "codex: $(codex --version 2>/dev/null | head -1)" \
+    || printf '\033[1;33m!\033[0m codex не установился — мост уйдёт в passthrough (401)\n'
+fi
+export PATH="$HOME/.codex/bin:$PATH"
+
+# ── 3. зависимости ─────────────────────────────────────────
 [ -d node_modules ] || npm install --omit=dev --no-audit --no-fund >/dev/null 2>&1
 ok "зависимости моста готовы"
 
-# ── 3. мост ────────────────────────────────────────────────
+# ── 4. мост ────────────────────────────────────────────────
 export PORT="${PORT:-8080}"
 export AGY_CWD="${AGY_CWD:-$ROOT}"
 
@@ -53,7 +65,12 @@ else
   ok "мост отвечает"
 fi
 
-# ── 4. постоянный адрес ────────────────────────────────────
+# короткая диагностика: видно, каким драйвером пойдут запросы
+curl -fsS "http://127.0.0.1:$PORT/health" 2>/dev/null \
+  | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const j=JSON.parse(s);console.log("драйвер:",j.driver,"| codex:",j.codex,"| модель:",j.model)}catch{}})' \
+  || true
+
+# ── 5. постоянный адрес ────────────────────────────────────
 # В Codespaces порт public-видимости уже проброшен на постоянный домен.
 # Если работаем вне Codespaces, остаётся cloudflared — но там адрес временный.
 URL=""

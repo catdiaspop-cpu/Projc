@@ -69,6 +69,29 @@ struct Codespace: Identifiable, Decodable, Equatable {
     }
 }
 
+enum BridgeHealth: Equatable {
+    case ok(driver: String, codex: String, model: String)
+    case http(Int)
+    case unreachable
+
+    var isOK: Bool { if case .ok = self { return true }; return false }
+
+    var title: String {
+        switch self {
+        case .ok(let driver, let codex, let model):
+            return "мост жив · драйвер \(driver) · codex \(codex) · \(model)"
+        case .http(404):
+            return "404: порт 8080 не проброшен — внутри codespace ничего не слушает"
+        case .http(401):
+            return "401: мост просит ключ"
+        case .http(let code):
+            return "мост ответил HTTP \(code)"
+        case .unreachable:
+            return "адрес недоступен"
+        }
+    }
+}
+
 enum GitHubCodespaces {
     static let port = 8080
 
@@ -125,10 +148,20 @@ enum GitHubCodespaces {
     }
 
     /// Найти codespace для репозитория или создать новый.
+    /// `recreate` — снести текущий и собрать заново, когда внутри нет моста
+    /// (например, окружение создано раньше, без .devcontainer в корне).
     static func ensure(token: String, owner: String, repo: String,
-                       devcontainerPath: String?, idleMinutes: Int = 60) async throws -> Codespace {
-        let existing = try await list(token: token)
-        if let found = existing.first(where: { ($0.repository ?? "").caseInsensitiveCompare("\(owner)/\(repo)") == .orderedSame }) {
+                       devcontainerPath: String?, idleMinutes: Int = 60,
+                       recreate: Bool = false) async throws -> Codespace {
+        var existing = try await list(token: token)
+        let target = "\(owner)/\(repo)"
+        if recreate {
+            for item in existing where (item.repository ?? "").caseInsensitiveCompare(target) == .orderedSame {
+                try? await delete(token: token, name: item.name)
+            }
+            existing.removeAll { ($0.repository ?? "").caseInsensitiveCompare(target) == .orderedSame }
+        }
+        if let found = existing.first(where: { ($0.repository ?? "").caseInsensitiveCompare(target) == .orderedSame }) {
             if found.isStopped {
                 return try await start(token: token, name: found.name)
             }
@@ -172,8 +205,34 @@ enum GitHubCodespaces {
         )
     }
 
+    static func delete(token: String, name: String) async throws {
+        _ = try? await send(request("/user/codespaces/\(name)", method: "DELETE", token: token))
+    }
+
     static func stop(token: String, name: String) async throws {
         _ = try await send(request("/user/codespaces/\(name)/stop", method: "POST", token: token))
+    }
+
+    /// Проверка, что на порту действительно живёт наш мост.
+    /// 404 от GitHub означает «порт не проброшен»: внутри ничего не слушает.
+    static func probeBridge(baseURL: URL, timeout: TimeInterval = 20) async -> BridgeHealth {
+        var request = URLRequest(url: baseURL.appendingPathComponent("health"))
+        request.timeoutInterval = timeout
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { return .unreachable }
+            if http.statusCode == 200,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                return .ok(
+                    driver: json["driver"] as? String ?? "?",
+                    codex: json["codex"] as? String ?? "?",
+                    model: json["model"] as? String ?? "?"
+                )
+            }
+            return .http(http.statusCode)
+        } catch {
+            return .unreachable
+        }
     }
 
     /// Ждём, пока codespace станет доступным. Возвращает последнее известное состояние.

@@ -413,6 +413,28 @@ struct CloudScreen: View {
                 }
             }
 
+            if let health = cloud.health {
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: health.isOK ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(health.isOK ? Theme.mint : Theme.amber)
+                    Text(health.title)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(health.isOK ? Theme.textDim : Theme.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button {
+                        Task { await cloud.recheck() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.textMute)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(cloud.busy)
+                }
+            }
+
             if let address = cloud.bridgeAddress {
                 HStack(spacing: 6) {
                     Image(systemName: "link")
@@ -443,6 +465,33 @@ struct CloudScreen: View {
 
                 if cloud.codespace != nil {
                     Button {
+                        Task {
+                            Haptics.tap()
+                            if let address = await cloud.bootBridge(recreate: true) {
+                                store.settings.baseURL = address + "/v1"
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(cloud.needsRebuild ? Theme.amber : Theme.text)
+                            .frame(width: 46, height: 46)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(Theme.panel)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .strokeBorder(cloud.needsRebuild ? Theme.amber.opacity(0.5) : Theme.stroke,
+                                                          lineWidth: 1)
+                                    )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(cloud.busy)
+                }
+
+                if cloud.codespace != nil {
+                    Button {
                         Task { await cloud.stopBridge() }
                     } label: {
                         Image(systemName: "stop.fill")
@@ -461,6 +510,29 @@ struct CloudScreen: View {
                     .buttonStyle(.plain)
                     .disabled(cloud.busy)
                 }
+            }
+
+            if cloud.needsRebuild {
+                Button {
+                    Task {
+                        Haptics.tap()
+                        if let address = await cloud.bootBridge(recreate: true) {
+                            store.settings.baseURL = address + "/v1"
+                        }
+                    }
+                } label: {
+                    Label("Пересобрать окружение", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .fill(Theme.amber.opacity(0.9))
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(cloud.busy)
             }
 
             Text("После запуска адрес сам подставится в настройки как Base URL. Пароль моста — твой ключ agentrouter, он уходит в Keychain телефона.")
