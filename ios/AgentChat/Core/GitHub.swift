@@ -48,15 +48,46 @@ enum GitHub {
     // ── Конфигурация приложения ─────────────────────────────
     //  client_id публичен по своей природе: OAuth App для device flow
     //  не использует секрет. Регистрируется один раз в GitHub.
-    static let clientID: String = {
-        let configured = (Bundle.main.object(forInfoDictionaryKey: "GitHubClientID") as? String)
-            ?? Bundle.main.object(forInfoDictionaryKey: "GITHUB_CLIENT_ID") as? String
-            ?? ""
-        return configured.trimmingCharacters(in: .whitespaces)
-    }()
+    //  client_id можно вписать прямо в приложении: он не секрет,
+    //  и тогда пересобирать из-за него не нужно.
+    private static let clientIDKey = "github.clientid.v1"
+
+    static var bundledClientID: String {
+        ((Bundle.main.object(forInfoDictionaryKey: "GitHubClientID") as? String) ?? "")
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    static var clientID: String {
+        if let saved = UserDefaults.standard.string(forKey: clientIDKey),
+           !saved.trimmingCharacters(in: .whitespaces).isEmpty {
+            return saved.trimmingCharacters(in: .whitespaces)
+        }
+        return bundledClientID
+    }
+
+    static func saveClientID(_ value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            UserDefaults.standard.removeObject(forKey: clientIDKey)
+        } else {
+            UserDefaults.standard.set(trimmed, forKey: clientIDKey)
+        }
+    }
+
     static let scope = "codespace repo"
 
     static var isConfigured: Bool { !clientID.isEmpty }
+
+    /// Готовая ссылка: scopes и описание уже отмечены,
+    /// остаётся нажать «Generate token».
+    static var newTokenURL: URL {
+        var components = URLComponents(string: "https://github.com/settings/tokens/new")!
+        components.queryItems = [
+            URLQueryItem(name: "scopes", value: "codespace,repo"),
+            URLQueryItem(name: "description", value: "Agent Chat — codex в облаке"),
+        ]
+        return components.url!
+    }
 
     // ── Шаг 1: получить код для пользователя ────────────────
     static func requestDeviceCode() async throws -> DeviceCode {
