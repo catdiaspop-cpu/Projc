@@ -6,7 +6,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: echo ubuntu-ok
-  m:
+  m14:
     runs-on: macos-14
+    continue-on-error: true
     steps:
-      - run: echo macos-ok
+      - run: sw_vers
+  m15:
+    runs-on: macos-15
+    continue-on-error: true
+    steps:
+      - run: sw_vers
+  mlatest:
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - run: sw_vers
+  m13:
+    runs-on: macos-13
+    continue-on-error: true
+    steps:
+      - run: sw_vers
