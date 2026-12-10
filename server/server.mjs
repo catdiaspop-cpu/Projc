@@ -25,6 +25,9 @@ const MODE     = process.env.AGY_MODE || 'accept-edits';
 const WORKDIR  = process.env.AGY_CWD || process.cwd();
 const TIMEOUT  = Number(process.env.AGY_TIMEOUT_MS || 600000);
 const EXTRA    = (process.env.AGY_ARGS || '').split(' ').filter(Boolean);
+const DRIVER   = process.env.DRIVER || '';            // codex | agy | passthrough | auto
+const CODEX_BIN = process.env.CODEX_BIN || 'codex';
+const CODEX_HOME_DIR = process.env.CODEX_HOME || (process.env.HOME + '/.codex');
 
 const log = (...a) => console.error('[bridge]', ...a);
 const uid = () => 'chatcmpl-' + randomUUID().replace(/-/g, '').slice(0, 29);
@@ -62,6 +65,115 @@ function readBody(req) {
     });
     req.on('end', () => resolve(data));
     req.on('error', reject);
+  });
+}
+
+/* ── Codex CLI: официально поддерживаемый клиент agentrouter ──
+   Проблема 401 была не в ключе, а в том, что agentrouter пускает только
+   клиентов из белого списка. codex там есть, браузер — нет.
+   Здесь мы запускаем настоящий codex, поэтому проверка проходит. */
+async function writeCodexConfig(model) {
+  const fs = await import('node:fs/promises');
+  await fs.mkdir(CODEX_HOME_DIR, { recursive: true });
+  const toml = [
+    '# создано мостом: поддерживаемый клиент agentrouter',
+    'model = "' + model + '"',
+    'model_provider = "AgentRouter"',
+    'model_reasoning_effort = "medium"',
+    '',
+    '[model_providers.AgentRouter]',
+    'name = "AgentRouter"',
+    'base_url = "' + BASE.replace(/\/+$/, '') + '/v1"',
+    'env_key = "CODEX_GATEWAY_API_KEY"',
+    'wire_api = "responses"',
+    '',
+  ].join('\n');
+  await fs.writeFile(CODEX_HOME_DIR + '/config.toml', toml, { mode: 0o600 });
+  log('config.toml для codex записан: model=' + model);
+}
+
+let _codexCache = null;
+async function codexAvailable() {
+  if (_codexCache !== null) return _codexCache;
+  try {
+    const { execFile } = await import('node:child_process');
+    await new Promise((resolve, reject) => {
+      execFile(CODEX_BIN, ['--version'], { timeout: 8000 }, (err) => (err ? reject(err) : resolve()));
+    });
+    _codexCache = true;
+  } catch { _codexCache = false; }
+  log('codex доступен: ' + _codexCache);
+  return _codexCache;
+}
+
+/** Разбор JSONL от `codex exec --json`. Схема меняется между версиями,
+ *  поэтому берём только то, что похоже на текст ответа агента. */
+function codexText(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  const item = obj.item || obj;
+  const t = String(item.type || obj.type || '');
+  if (item.type === 'agent_message' || t === 'agent_message') {
+    return typeof item.text === 'string' ? item.text : (item.message?.content ?? '');
+  }
+  if (t.includes('agent_message') && typeof (item.text || obj.text) === 'string') {
+    return item.text || obj.text;
+  }
+  if (obj.type === 'item.delta' && obj.delta?.text) return obj.delta.text;
+  return '';
+}
+
+function runCodex(prompt, { onText, onRaw, signal } = {}) {
+  const args = [
+    'exec',
+    '--json',
+    '--skip-git-repo-check',
+    '--sandbox', process.env.CODEX_SANDBOX || 'workspace-write',
+    '-C', WORKDIR,
+    prompt,
+  ];
+  log('spawn:', CODEX_BIN, 'exec --json … model=' + MODEL);
+
+  const child = spawn(CODEX_BIN, args, {
+    cwd: WORKDIR,
+    env: Object.assign({}, process.env, {
+      CODEX_HOME: CODEX_HOME_DIR,
+      CODEX_GATEWAY_API_KEY: API_KEY,
+    }),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let buf = '';
+  let out = '';
+  let stderr = '';
+  const timer = setTimeout(() => child.kill('SIGKILL'), TIMEOUT);
+  if (signal) signal.addEventListener('abort', () => child.kill('SIGTERM'));
+
+  child.stdout.on('data', (c) => {
+    buf += c.toString('utf8');
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line) continue;
+      if (onRaw) onRaw(line);
+      let obj;
+      try { obj = JSON.parse(line); } catch { continue; }
+      const text = codexText(obj);
+      if (text) { out += text; onText?.(text); }
+    }
+  });
+  child.stderr.on('data', (c) => { stderr = (stderr + c.toString('utf8')).slice(-8000); });
+
+  return new Promise((resolve, reject) => {
+    child.on('error', (e) => { clearTimeout(timer); reject(e); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (!out && stderr) {
+        reject(new Error('codex завершился с кодом ' + code + ': ' + stderr.slice(-600)));
+        return;
+      }
+      resolve({ text: out, code });
+    });
   });
 }
 
@@ -272,6 +384,8 @@ const server = http.createServer(async (req, res) => {
       mode: MODE,
       bin: AGY_BIN,
       base: BASE,
+      driver: DRIVER || 'auto',
+      codex: _codexCache === null ? 'не проверялся' : (_codexCache ? 'есть' : 'нет'),
       auth: API_KEY ? 'по ключу agentrouter' : 'мост не настроен — пришли ключ на /api/config',
     });
   }
@@ -291,7 +405,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (typeof body.key === 'string' && body.key.trim()) API_KEY = body.key.trim();
-    if (typeof body.model === 'string' && body.model.trim()) MODEL = body.model.trim();
+    if (typeof body.model === 'string' && body.model.trim()) {
+      MODEL = body.model.trim();
+      if (await codexAvailable()) { try { await writeCodexConfig(MODEL); } catch (e) { log('config.toml: ' + e.message); } }
+    }
     if (typeof body.base === 'string' && /^https?:\/\//.test(body.base)) BASE = body.base.replace(/\/+$/, '');
     if (typeof body.token === 'string' && body.token.trim()) TOKEN = body.token.trim();
 
@@ -368,7 +485,8 @@ const server = http.createServer(async (req, res) => {
     const model = payload.model || MODEL;
 
     // не-Gemini модели через агент не пойдут: у него только Gemini-протокол
-    if (!isGeminiModel(model)) {
+    // явно попросили passthrough — идём в шлюз напрямую, без клиента
+    if (DRIVER === 'passthrough') {
       log('проксирую в шлюз: model=' + model);
       try {
         return await pipeOpenAI(res, Object.assign({}, payload, { model }));
@@ -378,6 +496,49 @@ const server = http.createServer(async (req, res) => {
     }
 
     const prompt = buildPrompt(messages);
+
+    // Кто исполняет запрос: codex (поддерживаемый клиент), agy (Gemini) или шлюз.
+    let driver = DRIVER;
+    if (!driver || driver === 'auto') {
+      if (!isGeminiModel(model) && await codexAvailable()) driver = 'codex';
+      else if (isGeminiModel(model)) driver = 'agy';
+      else driver = 'passthrough';
+    }
+
+    if (driver === 'codex') {
+      log('исполняю через codex CLI: model=' + model);
+      try {
+        const wantS = payload.stream !== false;
+        if (!wantS) {
+          const out = await runCodex(prompt, {});
+          return send(res, 200, {
+            id: uid(), object: 'chat.completion', created: Math.floor(Date.now() / 1000), model,
+            choices: [{ index: 0, message: { role: 'assistant', content: out.text }, finish_reason: 'stop' }],
+          });
+        }
+        const cid = uid(), crt = Math.floor(Date.now() / 1000);
+        res.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache, no-transform',
+          connection: 'keep-alive',
+          'x-accel-buffering': 'no',
+          'access-control-allow-origin': '*',
+        });
+        const emit = (delta, finish = null) => res.write('data: ' + JSON.stringify({
+          id: cid, object: 'chat.completion.chunk', created: crt, model,
+          choices: [{ index: 0, delta, finish_reason: finish }],
+        }) + '\n\n');
+        emit({ role: 'assistant', content: '' });
+        await runCodex(prompt, { onText: (t) => emit({ content: t }) });
+        emit({}, 'stop');
+        res.write('data: [DONE]\n\n');
+        return res.end();
+      } catch (e) {
+        log('codex не смог: ' + e.message);
+        return send(res, 502, { error: { message: 'codex: ' + e.message } });
+      }
+    }
+
     const id = uid();
     const created = Math.floor(Date.now() / 1000);
     const wantStream = payload.stream !== false;
