@@ -548,12 +548,11 @@ enum FailureBody {
     /// Тело отказа читаем один раз и достаём `error.message` — мост теперь
     /// всегда объясняет 401 словами, и эти слова надо показать, а не терять.
     static func message(_ bytes: URLSession.AsyncBytes) async -> String? {
-        var text = ""
+        var buffer: [UInt8] = []
         var iter = bytes.makeAsyncIterator()
-        while text.utf8.count < 4096, let chunk = try? await iter.next() {
-            text += String(decoding: chunk, as: UTF8.self)
-        }
-        guard let data = text.data(using: .utf8), !data.isEmpty else { return nil }
+        while buffer.count < 4096, let byte = try? await iter.next() { buffer.append(byte) }
+        guard !buffer.isEmpty else { return nil }
+        let data = Data(buffer)
         struct Envelope: Decodable {
             struct Inner: Decodable { let message: String? }
             let error: Inner?
