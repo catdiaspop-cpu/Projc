@@ -17,6 +17,8 @@ struct CloudScreen: View {
     @State private var revealToken = false
     @State private var showAdvanced = false
     @State private var showSetup = false
+    /// Подтверждение копирования адреса моста.
+    @State private var copiedAddress = false
 
     var body: some View {
         NavigationStack {
@@ -444,16 +446,46 @@ struct CloudScreen: View {
                 }
             }
 
-            if let address = cloud.bridgeAddress {
-                HStack(spacing: 6) {
+            if case .aliveNotBridge = cloud.health {
+                Text("Порт 8080 отвечает, но это не наш мост — обычно потому, что окружение создано до последних правок. «Пересоздать окружение» лечит это за пару минут.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let address = cloud.bridgeAPI {
+                HStack(spacing: 8) {
                     Image(systemName: "link")
                         .font(.system(size: 10))
+                        .foregroundStyle(Theme.textMute)
                     Text(address.replacingOccurrences(of: "https://", with: ""))
                         .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(Theme.textMute)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Button {
+                        UIPasteboard.general.string = address
+                        Haptics.success()
+                        copiedAddress = true
+                        Task {
+                            try? await Task.sleep(nanoseconds: 2_000_000_000)
+                            copiedAddress = false
+                        }
+                    } label: {
+                        Label(copiedAddress ? "Скопировано" : "Копировать",
+                              systemImage: copiedAddress ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(copiedAddress ? Theme.mint : Theme.accent)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .foregroundStyle(Theme.textMute)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Theme.panel.opacity(0.6))
+                )
             }
 
             HStack(spacing: 8) {

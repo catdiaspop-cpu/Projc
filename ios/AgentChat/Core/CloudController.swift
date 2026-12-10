@@ -46,7 +46,18 @@ final class CloudController: ObservableObject {
     var token: String { Keychain.get(keychainAccount) }
     var isSignedIn: Bool { !token.isEmpty }
     var bridgeAddress: String? {
-        codespace?.bridgeURL(port: GitHubCodespaces.port)?.absoluteString
+        bridgeURL?.absoluteString
+    }
+
+    /// Адрес моста: из codespace, а если его ещё нет — догадываемся по имени
+    /// репозитория нельзя, поэтому берём сохранённый в настройках.
+    var bridgeURL: URL? {
+        codespace?.bridgeURL(port: GitHubCodespaces.port)
+    }
+
+    /// Полный адрес с /v1 — то, что вставляется в Base URL.
+    var bridgeAPI: String? {
+        bridgeAddress.map { $0.trimmedTrailingSlashes + "/v1" }
     }
 
     init() {
@@ -245,7 +256,7 @@ final class CloudController: ObservableObject {
                 try Task.checkCancellation()
                 last = await GitHubCodespaces.probeBridge(baseURL: base, timeout: 12)
                 health = last
-                if last.isOK { break }
+                if last.isBridge { break }   // живой-но-не-мост ещё может «дорасти»
                 // первые попытки 404/недоступности — это нормально: контейнер ещё стартует
                 try? await Task.sleep(nanoseconds: attempt < 4 ? 5_000_000_000 : 8_000_000_000)
             }
@@ -261,7 +272,9 @@ final class CloudController: ObservableObject {
             needsRebuild = true
             phase = .failed(Self.explainHealth(last))
             Haptics.error()
-            return nil
+            // Адрес всё равно возвращаем: он верный, пусть человек вставит его
+            // руками или нажмёт «Проверить связь» позже.
+            return base.absoluteString
         } catch {
             phase = .failed(Self.explain(error))
             busy = false
@@ -289,8 +302,8 @@ final class CloudController: ObservableObject {
             return ""
         case .http(404):
             return "GitHub отвечает 404: внутри codespace на порту 8080 никто не слушает. Обычно это значит, что окружение собрано без нашего devcontainer. Нажми «Пересобрать окружение» — оно создастся заново из репозитория."
-        case .http(401):
-            return "Мост жив, но не принял вход по GitHub. Выйди из GitHub и войди заново — и убедись, что вход выполнен под владельцем codespace."
+        case .aliveNotBridge(let code):
+            return "Адрес живой (HTTP \(code)), но по нему отвечает не мост. Значит, порт 8080 отдан старому контейнеру или setup не доехал. Нажми «Пересоздать окружение с нуля» и дождись готовности."
         case .http(let code):
             return "Мост ответил HTTP \(code)."
         case .unreachable:
@@ -300,7 +313,7 @@ final class CloudController: ObservableObject {
 
     /// Проверить текущий мост, не поднимая ничего.
     func recheck() async {
-        guard let base = codespace?.bridgeURL(port: GitHubCodespaces.port) else { return }
+        guard let base = bridgeURL else { return }
         busy = true
         defer { busy = false }
         let result = await GitHubCodespaces.probeBridge(baseURL: base)

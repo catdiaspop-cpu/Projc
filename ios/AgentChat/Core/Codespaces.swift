@@ -71,15 +71,26 @@ struct Codespace: Identifiable, Decodable, Equatable {
 
 enum BridgeHealth: Equatable {
     case ok(driver: String, codex: String, model: String)
+    /// 200 пришёл, но это не наш JSON: адрес живой, а внутри — что-то другое.
+    case aliveNotBridge(Int)
     case http(Int)
     case unreachable
 
-    var isOK: Bool { if case .ok = self { return true }; return false }
+    /// Мост (или хотя бы адрес) ответил: сеть и порт в порядке.
+    var isOK: Bool {
+        if case .ok = self { return true }
+        if case .aliveNotBridge = self { return true }
+        return false
+    }
+
+    /// Именно наш мост ответил по /health — только тогда адрес готов для чата.
+    var isBridge: Bool { if case .ok = self { return true }; return false }
 
     /// Короткая подпись для строки статуса: «200 · драйвер codex».
     var shortTitle: String {
         switch self {
         case .ok(let driver, _, _): return "отвечает · \(driver)"
+        case .aliveNotBridge(let code): return "\(code) · не мост"
         case .http(401): return "401 · не пускает"
         case .http(404): return "404 · порт не проброшен"
         case .http(let code): return "HTTP \(code)"
@@ -91,6 +102,8 @@ enum BridgeHealth: Equatable {
         switch self {
         case .ok(let driver, let codex, let model):
             return "мост жив · драйвер \(driver) · codex \(codex) · \(model)"
+        case .aliveNotBridge(let code):
+            return "HTTP \(code), но ответ не от моста: по этому адресу живёт что-то другое"
         case .http(404):
             return "404: порт 8080 не проброшен — внутри codespace ничего не слушает"
         case .http(401):
@@ -258,6 +271,8 @@ enum GitHubCodespaces {
                     model: json["model"] as? String ?? "?"
                 )
             }
+            // 200, но не JSON — адрес работает, просто на нём не мост.
+            if (200..<300).contains(http.statusCode) { return .aliveNotBridge(http.statusCode) }
             return .http(http.statusCode)
         } catch {
             return .unreachable

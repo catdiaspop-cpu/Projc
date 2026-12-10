@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SettingsScreen: View {
     @EnvironmentObject private var store: AppStore
@@ -17,6 +18,47 @@ struct SettingsScreen: View {
     @State private var confirmWipe = false
     @State private var rebuilding = false
     @State private var cloudNote: String?
+
+    /// Что подставлять в Base URL: живой кодспейс важнее того, что введено руками.
+    private var addressForCopy: String? {
+        if let api = cloud.bridgeAPI { return api }
+        let typed = baseURL.trimmingCharacters(in: .whitespaces).trimmedTrailingSlashes
+        guard Settings.isValidURL(typed) else { return nil }
+        return typed
+    }
+
+    /// Адрес одной строкой + «копировать» справа: без захода в поле ввода.
+    private func bridgeAddressRow(_ address: String) -> some View {
+        HStack(spacing: 8) {
+            Text(address.replacingOccurrences(of: "https://", with: ""))
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(Theme.textDim)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+            Spacer(minLength: 6)
+            Button {
+                UIPasteboard.general.string = address
+                Haptics.success()
+                cloudNote = "Адрес скопирован: \(address)"
+            } label: {
+                Label("Копировать", systemImage: "doc.on.doc")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.accent)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.R.field, style: .continuous)
+                .fill(Color(hex: 0x0A0E15))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.R.field, style: .continuous)
+                        .strokeBorder(Theme.stroke, lineWidth: 1)
+                )
+        )
+    }
 
     /// Короткий адрес моста для строки статуса.
     private var bridgeHost: String {
@@ -281,6 +323,11 @@ struct SettingsScreen: View {
                                 icon: health.isOK ? "bolt.horizontal.fill" : "exclamationmark.triangle.fill",
                                 tint: health.isOK ? Theme.mint : Theme.amber
                             )
+                        }
+
+                        // Адрес моста: кнопкой — в буфер, чтобы вставить куда угодно.
+                        if let api = addressForCopy {
+                            bridgeAddressRow(api)
                         }
 
                         Button {
