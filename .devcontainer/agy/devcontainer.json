@@ -8,13 +8,15 @@
   "remoteEnv": {
     "PATH": "/home/node/.local/bin:${containerEnv:PATH}"
   },
-  "forwardPorts": [8080],
+  "forwardPorts": [
+    8080
+  ],
   "portsAttributes": {
     "8080": {
-      "label": "chat bridge",
+      "label": "agy bridge",
       "onAutoForward": "silent",
-      "visibility": "private"
+      "visibility": "public"
     }
   },
-  "postStartCommand": "bash .devcontainer/agy/start-bridge.sh"
+  "postStartCommand": "bash server/bootstrap.sh || true"
 }

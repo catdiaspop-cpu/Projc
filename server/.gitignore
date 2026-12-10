@@ -4,3 +4,6 @@ node_modules/
 bridge.log
 tunnel.log
 link.txt
+bridge-url.txt
+bridge-base.txt
+autostart.log

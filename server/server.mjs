@@ -11,9 +11,16 @@ import { randomUUID } from 'node:crypto';
    ──────────────────────────────────────────────────────────── */
 
 const PORT     = Number(process.env.PORT || 8080);
-const TOKEN    = process.env.BRIDGE_TOKEN || '';
 const AGY_BIN  = process.env.AGY_BIN || 'agy';
-const MODEL    = process.env.AGY_MODEL || 'gemini-3.8-flash';
+
+/* Ключ и модель можно задать двумя способами:
+   1) переменными окружения (server/.env)
+   2) запросом POST /api/config — тогда их вводит сам сайт,
+      и терминал трогать не нужно вовсе. */
+let API_KEY = process.env.GEMINI_API_KEY || '';
+let BASE    = process.env.GOOGLE_GEMINI_BASE_URL || 'https://agentrouter.org';
+let TOKEN   = process.env.BRIDGE_TOKEN || '';
+let MODEL   = process.env.AGY_MODEL || 'gemini-4-neon';
 const MODE     = process.env.AGY_MODE || 'accept-edits';
 const WORKDIR  = process.env.AGY_CWD || process.cwd();
 const TIMEOUT  = Number(process.env.AGY_TIMEOUT_MS || 600000);
@@ -22,10 +29,16 @@ const EXTRA    = (process.env.AGY_ARGS || '').split(' ').filter(Boolean);
 const log = (...a) => console.error('[bridge]', ...a);
 const uid = () => 'chatcmpl-' + randomUUID().replace(/-/g, '').slice(0, 29);
 
-function authorized(req) {
-  if (!TOKEN) return true;
-  const h = req.headers.authorization || '';
-  return h === 'Bearer ' + TOKEN;
+function bearer(req) {
+  return String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+}
+
+function authorized(req, path) {
+  const key = bearer(req);
+  // мост ещё не настроен — разрешаем прислать ключ
+  if (!API_KEY) return path === '/api/config' || path === '/health';
+  if (TOKEN && key === TOKEN) return true;      // пароль моста, если задан
+  return key === API_KEY;                        // или сам ключ agentrouter
 }
 
 function send(res, code, obj) {
@@ -117,7 +130,10 @@ function runAgy(prompt, { onText, onRaw, signal } = {}) {
 
   const child = spawn(AGY_BIN, args, {
     cwd: WORKDIR,
-    env: process.env,
+    env: Object.assign({}, process.env, {
+      GEMINI_API_KEY: API_KEY,
+      GOOGLE_GEMINI_BASE_URL: BASE,
+    }),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -211,14 +227,54 @@ const server = http.createServer(async (req, res) => {
   if (path === '/health') {
     return send(res, 200, {
       ok: true,
+      configured: Boolean(API_KEY),
       model: MODEL,
       mode: MODE,
       bin: AGY_BIN,
-      auth: TOKEN ? 'включена' : 'ВЫКЛЮЧЕНА (задай BRIDGE_TOKEN!)',
+      base: BASE,
+      auth: API_KEY ? 'по ключу agentrouter' : 'мост не настроен — пришли ключ на /api/config',
     });
   }
 
-  if (!authorized(req)) return send(res, 401, { error: { message: 'Неверный BRIDGE_TOKEN' } });
+  // приём ключа с сайта: единственный шаг, который раньше делался в терминале
+  if (path === '/api/config' && req.method === 'POST') {
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch { body = null; }
+    if (!body || typeof body !== 'object') return send(res, 400, { error: { message: 'Нужен JSON' } });
+
+    // защита от перезаписи чужим: если ключ уже задан, требуем его же
+    // (пустой BRIDGE_TOKEN не считается разрешением!)
+    if (API_KEY) {
+      const given = bearer(req);
+      const allowed = given === API_KEY || (TOKEN !== '' && given === TOKEN);
+      if (!allowed) return send(res, 401, { error: { message: 'Мост уже настроен другим ключом' } });
+    }
+
+    if (typeof body.key === 'string' && body.key.trim()) API_KEY = body.key.trim();
+    if (typeof body.model === 'string' && body.model.trim()) MODEL = body.model.trim();
+    if (typeof body.base === 'string' && /^https?:\/\//.test(body.base)) BASE = body.base.replace(/\/+$/, '');
+    if (typeof body.token === 'string' && body.token.trim()) TOKEN = body.token.trim();
+
+    try {
+      const fs = await import('node:fs/promises');
+      await fs.writeFile('.env', [
+        'BRIDGE_TOKEN=' + TOKEN,
+        'GEMINI_API_KEY=' + API_KEY,
+        'GOOGLE_GEMINI_BASE_URL=' + BASE,
+        'AGY_MODEL=' + MODEL,
+        'PORT=' + PORT,
+      ].join('\n') + '\n', { mode: 0o600 });
+    } catch (e) { log('не смог записать .env:', e.message); }
+
+    log('конфиг обновлён через сайт: model=' + MODEL + ', base=' + BASE + ', ключ ' + (API_KEY ? 'задан' : 'нет'));
+    return send(res, 200, { ok: true, configured: Boolean(API_KEY), model: MODEL, base: BASE });
+  }
+
+  if (!authorized(req, path)) {
+    return send(res, 401, {
+      error: { message: API_KEY ? 'Неверный ключ' : 'Мост не настроен: пришли ключ на /api/config' },
+    });
+  }
 
   if (path === '/v1/models' && req.method === 'GET') {
     return send(res, 200, {
