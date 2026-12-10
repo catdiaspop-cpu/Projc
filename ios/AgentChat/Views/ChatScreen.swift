@@ -20,68 +20,19 @@ struct ChatScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             TopBar(onChats: onChats, onSettings: onSettings, onCloud: onCloud)
-
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: store.settings.compactMode ? 8 : 14) {
-                        if store.messages.isEmpty {
-                            HeroBlock(onSuggestion: send, onSuggestionCloud: onCloud)
-                                .padding(.top, 12)
-                        } else {
-                            ForEach(store.messages) { message in
-                                MessageBubble(
-                                    message: message,
-                                    streaming: store.isStreaming && message.id == store.messages.last?.id,
-                                    isLast: message.id == store.messages.last?.id && !store.isStreaming,
-                                    copied: copiedID == message.id,
-                                    onCopy: { copy(message) },
-                                    onRegenerate: { store.regenerate() },
-                                    showTime: store.settings.showTimestamps
-                                )
-                                .id(message.id)
-                            }
-                        }
-                        Color.clear.frame(height: 1).id("bottom")
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 10)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: store.messages.count) { _, _ in
-                    withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo("bottom", anchor: .bottom) }
-                }
-                .onChange(of: store.messages.last?.text) { _, _ in
-                    proxy.scrollTo("bottom", anchor: .bottom)
-                }
-            }
-
+            messageList
             Composer(
                 draft: $draft,
                 focused: $inputFocused,
                 pending: pending,
-                onRemove: { item in
-                    withAnimation { pending.removeAll { $0.id == item.id } }
-                    AttachmentStore.delete(item.attachment)
-                },
+                onRemove: remove,
                 onAddPhoto: { showPhotos = true },
                 onAddFile: { showFiles = true },
                 onSend: send,
                 onStop: store.stop
             )
         }
-        // тост живёт под шапкой, а не поверх неё
-        .overlay(alignment: .top) {
-            if let error = store.errorText {
-                ErrorToast(
-                    text: error,
-                    canRetry: store.lastFailedPrompt != nil,
-                    onRetry: { store.retryLast() },
-                    onClose: { store.errorText = nil }
-                )
-                .padding(.top, 52)
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
-        }
+        .overlay(alignment: .top) { errorToast }
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 6, matching: .images)
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }
@@ -98,47 +49,109 @@ struct ChatScreen: View {
             case .failure(let error): notice = "Файл не выбран: \(error.localizedDescription)"
             }
         }
-        .overlay(alignment: .bottom) {
-            if let notice {
-                Text(notice)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(Theme.text)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(
-                        Capsule().fill(Theme.panelHigh)
-                            .overlay(Capsule().strokeBorder(Theme.stroke, lineWidth: 1))
-                    )
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 96)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    .onAppear {
-                        Task {
-                            try? await Task.sleep(nanoseconds: 3_200_000_000)
-                            withAnimation { self.notice = nil }
-                        }
-                    }
-            }
-        }
+        .overlay(alignment: .bottom) { noticeToast }
         .animation(.spring(response: 0.3, dampingFraction: 0.85), value: store.errorText)
         .animation(.easeOut(duration: 0.2), value: notice)
         .task(id: store.errorText) {
-            // тост сам уходит, чтобы не заслонять чат
             guard store.errorText != nil else { return }
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             if !Task.isCancelled { store.errorText = nil }
         }
-        // свайп от левого края открывает список чатов
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 18)
-                .onEnded { value in
-                    if value.startLocation.x < 28, value.translation.width > 60 {
-                        Haptics.tap()
-                        onChats()
+        .simultaneousGesture(edgeSwipe)
+    }
+
+    // ── Лента сообщений: разбита на части, иначе компилятор сдаётся ──
+    private var messageList: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: store.settings.compactMode ? 8 : 14) {
+                    if store.messages.isEmpty {
+                        HeroBlock(onSuggestion: send, onSuggestionCloud: onCloud)
+                            .padding(.top, 12)
+                    } else {
+                        ForEach(store.messages) { message in
+                            bubble(for: message)
+                        }
                     }
+                    Color.clear.frame(height: 1).id("bottom")
                 }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 10)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: store.messages.count) { _, _ in
+                withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+            .onChange(of: store.messages.last?.text) { _, _ in
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
+        }
+    }
+
+    private func bubble(for message: ChatMessage) -> some View {
+        let isLastMessage = message.id == store.messages.last?.id
+        return MessageBubble(
+            message: message,
+            streaming: store.isStreaming && isLastMessage,
+            isLast: isLastMessage && !store.isStreaming,
+            copied: copiedID == message.id,
+            onCopy: { copy(message) },
+            onRegenerate: { store.regenerate() },
+            showTime: store.settings.showTimestamps
         )
+        .id(message.id)
+    }
+
+    @ViewBuilder
+    private var errorToast: some View {
+        if let error = store.errorText {
+            ErrorToast(
+                text: error,
+                canRetry: store.lastFailedPrompt != nil,
+                onRetry: { store.retryLast() },
+                onClose: { store.errorText = nil }
+            )
+            .padding(.top, 52)
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+
+    @ViewBuilder
+    private var noticeToast: some View {
+        if let notice {
+            Text(notice)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Theme.text)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    Capsule().fill(Theme.panelHigh)
+                        .overlay(Capsule().strokeBorder(Theme.stroke, lineWidth: 1))
+                )
+                .padding(.horizontal, 20)
+                .padding(.bottom, 96)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .task {
+                    try? await Task.sleep(nanoseconds: 3_200_000_000)
+                    withAnimation { self.notice = nil }
+                }
+        }
+    }
+
+    private var edgeSwipe: some Gesture {
+        DragGesture(minimumDistance: 18)
+            .onEnded { value in
+                if value.startLocation.x < 28, value.translation.width > 60 {
+                    Haptics.tap()
+                    onChats()
+                }
+            }
+    }
+
+    private func remove(_ item: PendingAttachment) {
+        withAnimation { pending.removeAll { $0.id == item.id } }
+        AttachmentStore.delete(item.attachment)
     }
 
     private func copy(_ message: ChatMessage) {
