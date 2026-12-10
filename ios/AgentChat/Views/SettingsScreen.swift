@@ -89,7 +89,7 @@ struct SettingsScreen: View {
 
                                 if showModels {
                                     VStack(spacing: 2) {
-                                        ForEach(KnownModels.all, id: \.self) { id in
+                                        ForEach(store.models, id: \.self) { id in
                                             Button {
                                                 model = id
                                                 withAnimation(.easeOut(duration: 0.2)) { showModels = false }
@@ -126,6 +126,24 @@ struct SettingsScreen: View {
                                     )
                                     .transition(.opacity.combined(with: .move(edge: .top)))
                                 }
+
+                                Button {
+                                    Task { await store.refreshModels() }
+                                } label: {
+                                    HStack(spacing: 7) {
+                                        if store.modelsRefreshing {
+                                            ProgressView().tint(Theme.textDim).scaleEffect(0.7)
+                                        } else {
+                                            Image(systemName: "arrow.triangle.2.circlepath")
+                                                .font(.system(size: 11, weight: .semibold))
+                                        }
+                                        Text(store.modelsRefreshing ? "Спрашиваю шлюз…" : "Обновить список с /v1/models")
+                                            .font(.system(size: 12))
+                                    }
+                                    .foregroundStyle(Theme.textMute)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(store.modelsRefreshing || !store.settings.isConfigured)
                             }
                         }
                     }

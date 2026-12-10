@@ -46,9 +46,14 @@ struct ChatScreen: View {
         }
         .overlay(alignment: .top) {
             if let error = store.errorText {
-                ErrorToast(text: error) { store.errorText = nil }
-                    .padding(.top, 6)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                ErrorToast(
+                    text: error,
+                    canRetry: store.lastFailedPrompt != nil,
+                    onRetry: { store.retryLast() },
+                    onClose: { store.errorText = nil }
+                )
+                .padding(.top, 6)
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
     }
@@ -252,6 +257,8 @@ struct Composer: View {
 // ── Тост об ошибке ──────────────────────────────────────────
 struct ErrorToast: View {
     let text: String
+    var canRetry: Bool = false
+    var onRetry: () -> Void = {}
     let onClose: () -> Void
 
     var body: some View {
@@ -264,11 +271,22 @@ struct ErrorToast: View {
                 .foregroundStyle(Theme.text)
                 .lineLimit(2)
             Spacer(minLength: 0)
+
+            if canRetry {
+                Button(action: onRetry) {
+                    Text("повторить")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+                .buttonStyle(.plain)
+            }
+
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(Theme.textMute)
             }
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)

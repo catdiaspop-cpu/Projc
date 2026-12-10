@@ -18,9 +18,14 @@ final class AppStore: ObservableObject {
     @Published var isStreaming = false
     @Published var errorText: String?
     @Published var demoMode = false
+    /// Модели, доступные аккаунту. Пока не спросили — короткий список по умолчанию.
+    @Published var models: [String] = KnownModels.fallback
+    @Published var modelsRefreshing = false
 
     // ── Служебное ────────────────────────────────────────────
     private var streamTask: Task<Void, Never>?
+    /// Текст последнего неудавшегося запроса — для кнопки «повторить».
+    private(set) var lastFailedPrompt: String?
 
     private enum Keys {
         static let chats = "agentchat.chats.v1"
@@ -48,6 +53,11 @@ final class AppStore: ObservableObject {
             activeChatID = id
         }
         if chats.isEmpty { _ = newChat() }
+
+        // первый запуск: сразу спрашиваем шлюз, какие модели есть у аккаунта
+        if loaded.isConfigured {
+            Task { await refreshModels() }
+        }
     }
 
     // ── Текущий чат ──────────────────────────────────────────
@@ -99,13 +109,15 @@ final class AppStore: ObservableObject {
     }
 
     // ── Отправка ─────────────────────────────────────────────
-    func send(_ text: String) {
+    func send(_ text: String, isRetry: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isStreaming else { return }
         guard activeIndex != nil else { return }
 
         var index = activeIndex!
-        chats[index].messages.append(ChatMessage(role: .user, text: trimmed))
+        if !isRetry {
+            chats[index].messages.append(ChatMessage(role: .user, text: trimmed))
+        }
         if chats[index].title.isEmpty {
             chats[index].title = String(trimmed.prefix(42)).replacingOccurrences(of: "\n", with: " ")
         }
@@ -113,8 +125,10 @@ final class AppStore: ObservableObject {
         persistChats()
 
         let replyIndex = chats[index].messages.count - 1
+        Haptics.send()
         isStreaming = true
         errorText = nil
+        lastFailedPrompt = nil
 
         streamTask = Task { [weak self] in
             guard let self else { return }
@@ -128,7 +142,11 @@ final class AppStore: ObservableObject {
                     msg.text = message
                     msg.isError = true
                 }
+                self.errorText = Self.shortReason(error)
+                self.lastFailedPrompt = trimmed
+                Haptics.error()
             }
+            if self.lastFailedPrompt == nil && !Task.isCancelled { Haptics.success() }
             self.isStreaming = false
             self.persistChats()
         }
@@ -138,6 +156,47 @@ final class AppStore: ObservableObject {
         streamTask?.cancel()
         streamTask = nil
         isStreaming = false
+        Haptics.tap()
+    }
+
+    /// Повторить последний неудавшийся запрос: убираем пузырь с ошибкой
+    /// и отправляем тот же текст заново.
+    func retryLast() {
+        guard let prompt = lastFailedPrompt, !isStreaming else { return }
+        discardLastAssistant()
+        lastFailedPrompt = nil
+        errorText = nil
+        send(prompt, isRetry: true)
+    }
+
+    private func discardLastAssistant() {
+        guard let i = activeIndex, let last = chats[i].messages.last, last.role == .assistant else { return }
+        chats[i].messages.removeLast()
+    }
+
+    /// Забрать список моделей у шлюза: в настройках это одна кнопка,
+    /// а не ручной ввод названия.
+    func refreshModels() async {
+        guard !modelsRefreshing else { return }
+        modelsRefreshing = true
+        defer { modelsRefreshing = false }
+        guard settings.isConfigured,
+              let url = URL(string: settings.baseURL.trimmedTrailingSlashes + "/models") else { return }
+
+        var request = URLRequest(url: url)
+        request.setValue("Bearer " + settings.apiKey, forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 20
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                errorText = "Модели: HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)"
+                return
+            }
+            let ids = (try? JSONDecoder().decode(ModelsResponse.self, from: data))?.data.map(\.id) ?? []
+            if !ids.isEmpty { models = ids.sorted() }
+        } catch {
+            errorText = Self.shortReason(error)
+        }
     }
 
     private func streamReply(replyAt position: (Int, Int)) async throws {
@@ -228,6 +287,25 @@ final class AppStore: ObservableObject {
 
     private func appendSuffix(_ suffix: String, at position: (Int, Int)) {
         patch(at: position) { $0.text += suffix }
+    }
+
+    /// Короткая строка для тоста: полное объяснение остаётся в пузыре.
+    static func shortReason(_ error: Error) -> String {
+        if let api = error as? APIError {
+            switch api {
+            case .status(let code): return "шлюз ответил HTTP \(code)"
+            case .badURL: return "некорректный адрес API"
+            case .badResponse: return "неожиданный ответ шлюза"
+            }
+        }
+        if let url = error as? URLError {
+            switch url.code {
+            case .notConnectedToInternet: return "нет интернета"
+            case .timedOut: return "шлюз не ответил вовремя"
+            default: return "сеть: \(url.localizedDescription)"
+            }
+        }
+        return error.localizedDescription
     }
 
     // ── Ошибки по-человечески ────────────────────────────────

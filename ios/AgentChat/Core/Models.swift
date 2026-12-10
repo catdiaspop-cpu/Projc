@@ -43,16 +43,11 @@ struct Settings: Codable, Equatable {
     }
 }
 
-// ── Частые модели agentrouter ────────────────────────────────
+// ── Модели ──────────────────────────────────────────────────
+//  Список по умолчанию — то, что реально доступно в группе `default`.
+//  Полный список подтягивается с /v1/models кнопкой в настройках.
 enum KnownModels {
-    static let all = [
-        "gpt-6.2-astra",
-        "gpt-6.2-sol",
-        "claude-opus-5",
-        "glm-5.3",
-        "deepseek-v4-flash",
-        "gemini-3.8-flash",
-    ]
+    static let fallback = ["gpt-6.2-astra", "gpt-6.2-sol"]
 
     static func isGemini(_ m: String) -> Bool {
         m.lowercased().contains("gemini")
