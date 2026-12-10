@@ -45,35 +45,37 @@ Bundle ID — `com.catdiaspop.agentchat`. Если утилита просит �
 
 ## Вход в GitHub и codex в облаке
 
-В шапке чата — иконка облака. Оттуда поднимается окружение с настоящим `codex`,
-которого agentrouter пускает (браузер и обычные HTTP-запросы он отбивает 401).
+Иконка облака в шапке чата. Внутри — вход в GitHub и подъём окружения с настоящим `codex`
+(его agentrouter пропускает; браузер и обычные HTTP-запросы получают 401).
 
-### Что сделать один раз (с телефона, ~2 минуты)
+### Два способа войти
 
-1. GitHub → Settings → Developer settings → **OAuth Apps** → New OAuth App.
-   - Homepage URL: `https://github.com/catdiaspop-cpu/Projc`
-   - Authorization callback URL: `https://github.com/catdiaspop-cpu/Projc` (для device flow не используется, но поле обязательное)
-2. На странице приложения включить **Enable Device Flow**.
-3. Скопировать **Client ID** (секрет не нужен — это и есть особенность device flow).
-4. В репозитории: Settings → Secrets and variables → Actions → **Variables** → New variable
-   с именем `GITHUB_CLIENT_ID` и значением этого client_id.
-5. Пересобрать приложение (Actions → Build iOS app → Run workflow).
+**1. По токену — основной, 30 секунд, ничего не пересобирать.**
 
-Без client_id экран облака остаётся, но вместо кнопки входа показывает эту инструкцию —
-приложение не падает и не обещает того, чего не может.
+В приложении поле «Токен доступа» → ссылка «Открыть страницу создания». GitHub откроется
+с уже отмеченными scopes `codespace` и `repo`, останется нажать «Generate token» и вставить
+строку обратно в приложение. Токен уходит в Keychain, а в GitHub его видно в списке
+personal access tokens — можно отозвать в любой момент.
 
-### Как это работает
+**2. По коду — device flow, если хочется вход в один код.**
 
-- Приложение просит у GitHub код вида `WDJB-MJHT`, показывает его крупно и открывает `github.com/login/device`.
-- Пока ты вводишь код, приложение опрашивает `login/oauth/access_token` (device flow, интервал 5 секунд).
-- Полученный токен (`codespace` + `repo`) лежит в Keychain, рядом с ключом agentrouter.
-- Дальше — `POST /user/codespaces` для `owner/repo`, ожидание состояния `available`,
-  и адрес моста `https://<name>-8080.app.github.dev` сам подставляется в Base URL.
+Нужен `client_id` OAuth App, но вписывать его теперь можно **в самом приложении**
+(блок «Или вход по коду»), пересобирать не обязательно — client_id не секрет, у device flow
+секрета приложения нет вовсе. Значение хранится в UserDefaults и редактируется на месте.
 
-### Что важно знать
+Порядок: GitHub Settings → Developer settings → OAuth Apps → New, включить **Enable Device Flow**,
+скопировать Client ID → вставить в приложении → «Войти по коду».
 
-- Порт 8080 должен быть **публичным** внутри codespace, иначе GitHub требует вход в браузере.
-  Если после рестарта публичность слетела — открой `web_url` из карточки и верни её в панели Ports.
+### Дальше всё одинаково
+
+- `POST /user/codespaces` для `owner/repo`, ожидание состояния `available`,
+  адрес моста `https://<name>-8080.app.github.dev` сам подставляется в Base URL.
+- Токен лежит в Keychain рядом с ключом agentrouter, наружу не уходит.
+
+### Что проверить на практике
+
+- Порт 8080 внутри codespace должен быть **публичным**, иначе GitHub требует вход в браузере.
+  Если после рестарта публичность слетела — открой `web_url` из карточки и верни порт в панели Ports.
 - Публичный порт защищён `BRIDGE_TOKEN` — это твой ключ agentrouter, он и так нужен чату.
 - Бесплатный план: 120 core-hours в месяц. Кнопка «стоп» останавливает codespace и квоту не жжёт.
 

@@ -32,8 +32,6 @@ jobs:
 
       - name: Собрать неподписанное приложение
         working-directory: ios
-        env:
-          GITHUB_CLIENT_ID: ${{ vars.GITHUB_CLIENT_ID }}
         run: |
           set -o pipefail
           xcodebuild \
@@ -42,7 +40,6 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
-            GITHUB_CLIENT_ID="${GITHUB_CLIENT_ID}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \

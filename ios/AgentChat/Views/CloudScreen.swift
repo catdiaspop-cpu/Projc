@@ -12,6 +12,9 @@ struct CloudScreen: View {
     @Environment(\.openURL) private var openURL
 
     @State private var repoField = ""
+    @State private var tokenField = ""
+    @State private var revealToken = false
+    @State private var showAdvanced = false
 
     var body: some View {
         NavigationStack {
@@ -43,13 +46,18 @@ struct CloudScreen: View {
                         .foregroundStyle(Theme.textDim)
                 }
             }
-            .onAppear { repoField = cloud.repoFullName }
+            .onAppear {
+                repoField = cloud.repoFullName
+            }
         }
     }
 
     // ── Вход ────────────────────────────────────────────────
+    //  Один путь для человека: большая кнопка → браузер внутри
+    //  приложения → подтверждение. client_id и токен — под капотом,
+    //  в отдельном «дополнительно», чтобы не мешать.
     private var signInCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
                 Image(systemName: "chevron.left.forwardslash.chevron.right")
                     .font(.system(size: 15, weight: .semibold))
@@ -57,10 +65,10 @@ struct CloudScreen: View {
                     .frame(width: 34, height: 34)
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.accentGradient))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Вход в GitHub")
+                    Text("GitHub")
                         .font(.system(size: 15.5, weight: .semibold))
                         .foregroundStyle(Theme.text)
-                    Text("код, а не пароль — пароль приложению не нужен")
+                    Text("кодекс запустится в Codespace рядом с твоим репозиторием")
                         .font(.system(size: 11.5))
                         .foregroundStyle(Theme.textMute)
                 }
@@ -68,93 +76,212 @@ struct CloudScreen: View {
             }
 
             switch cloud.phase {
+            case .waitingForUser(_, let secondsLeft):
+                // ждём подтверждения в браузере
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 9) {
+                        ProgressView().tint(Theme.textDim).scaleEffect(0.8)
+                        Text("Жду подтверждения в браузере…")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(Theme.text)
+                        Spacer()
+                        Text(timeLeft(secondsLeft))
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(Theme.textMute)
+                    }
+
+                    Text("Код уже в буфере обмена — вставь его на странице GitHub и нажми Continue / Authorize.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textMute)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            Haptics.tap()
+                            openURL(URL(string: "https://github.com/login/device")!)
+                        } label: {
+                            Label("Открыть страницу", systemImage: "safari")
+                        }
+                        .buttonStyle(GhostButtonStyle())
+
+                        Button("Отменить") { cloud.cancelSignIn() }
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.textMute)
+                    }
+                }
+
             case .requestingCode:
                 HStack(spacing: 8) {
                     ProgressView().tint(Theme.textDim).scaleEffect(0.8)
-                    Text("Прошу код у GitHub…")
+                    Text("Связываюсь с GitHub…")
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.textDim)
                 }
 
-            case .waitingForUser(let code, let secondsLeft):
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(code)
-                        .font(.system(size: 30, weight: .bold, design: .monospaced))
-                        .tracking(3)
-                        .foregroundStyle(Theme.accent)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(Theme.bgSoft)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .strokeBorder(Theme.accent.opacity(0.35), lineWidth: 1)
-                                )
-                        )
-                        .textSelection(.enabled)
-
-                    Button {
-                        Haptics.tap()
-                        openURL(URL(string: "https://github.com/login/device")!)
-                    } label: {
-                        Label("Открыть github.com/login/device", systemImage: "safari")
-                    }
-                    .buttonStyle(PrimaryButtonStyle())
-
-                    HStack(spacing: 8) {
-                        ProgressView().tint(Theme.textMute).scaleEffect(0.7)
-                        Text("Жду подтверждения · осталось \(timeLeft(secondsLeft))")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.textMute)
-                        Spacer()
-                        Button("Отменить") { cloud.cancelSignIn() }
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.textMute)
+            default:
+                Button {
+                    Haptics.tap()
+                    cloud.signIn()
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.system(size: 15, weight: .semibold))
+                        Text("Войти через GitHub")
                     }
                 }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(!cloud.canUseDeviceFlow)
 
-            default:
-                if GitHub.isConfigured {
-                    Button {
-                        Haptics.tap()
-                        cloud.signIn()
-                    } label: {
-                        Label("Войти в GitHub", systemImage: "person.badge.key")
-                    }
-                    .buttonStyle(PrimaryButtonStyle())
-
-                    Text("Откроется страница GitHub: введи показанный код и подтверди — приложение войдёт само.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.textMute)
-                } else {
+                if !cloud.canUseDeviceFlow {
+                    // без client_id кнопка не сработает — объясняем и решаем здесь же
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Нужен client_id OAuth App")
-                            .font(.system(size: 13, weight: .semibold))
+                        Text("Осталось одно поле: client_id приложения")
+                            .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(Theme.amber)
-                        Text("Вход по коду работает только со своим OAuth App: GitHub Settings → Developer settings → OAuth Apps → New, включить Enable Device Flow. Затем добавить GITHUB_CLIENT_ID в переменные репозитория и пересобрать приложение.")
+                        Text("GitHub не выдаёт токен незнакомому приложению, поэтому у любого входа «через GitHub» есть зарегистрированный client_id. Это не токен и не секрет — можно вписать прямо здесь, пересобирать не нужно.")
                             .font(.system(size: 11.5))
                             .foregroundStyle(Theme.textMute)
                             .fixedSize(horizontal: false, vertical: true)
-                        Button {
-                            openURL(URL(string: "https://github.com/settings/developers")!)
-                        } label: {
-                            Label("Открыть настройки GitHub", systemImage: "arrow.up.right.square")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(Theme.accent)
+
+                        TextField("Ov23li…", text: $cloud.clientIDField)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .field()
+
+                        HStack(spacing: 10) {
+                            Button {
+                                cloud.saveClientID(cloud.clientIDField)
+                                Haptics.success()
+                            } label: {
+                                Text("Сохранить")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(Theme.accent)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                openURL(URL(string: "https://github.com/settings/applications/new")!)
+                            } label: {
+                                Text("Создать приложение")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(Theme.textMute)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
+
+                        Text("При создании включи «Enable Device Flow». Остальное — любое.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textMute)
                     }
                     .padding(12)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Theme.amber.opacity(0.08))
+                            .fill(Theme.amber.opacity(0.07))
                     )
+                }
+
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) { showAdvanced.toggle() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text("Дополнительно")
+                            .font(.system(size: 12))
+                        Image(systemName: showAdvanced ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                    }
+                    .foregroundStyle(Theme.textMute)
+                }
+                .buttonStyle(.plain)
+
+                if showAdvanced {
+                    advancedSection
                 }
             }
         }
         .padding(16)
         .glassPanel()
+    }
+
+    // ── «Дополнительно»: client_id и вход по токену ─────────
+    private var advancedSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if cloud.canUseDeviceFlow {
+                Button {
+                    openURL(URL(string: "https://github.com/settings/applications/new")!)
+                } label: {
+                    Text(cloud.isBundledClientID ? "Сменить client_id" : "Задать другой client_id")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textMute)
+                }
+                .buttonStyle(.plain)
+
+                TextField("client_id", text: $cloud.clientIDField)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .field()
+                    .onSubmit { cloud.saveClientID(cloud.clientIDField) }
+            }
+
+            HStack(spacing: 8) {
+                Group {
+                    if revealToken {
+                        TextField("ghp_… или github_pat_…", text: $tokenField)
+                    } else {
+                        SecureField("ghp_… или github_pat_…", text: $tokenField)
+                    }
+                }
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .field()
+
+                Button { revealToken.toggle() } label: {
+                    Image(systemName: revealToken ? "eye.slash" : "eye")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.textMute)
+                        .frame(width: 44, height: 50)
+                        .background(
+                            RoundedRectangle(cornerRadius: Theme.R.field, style: .continuous)
+                                .fill(Color(hex: 0x0A0E15))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: Theme.R.field, style: .continuous)
+                                        .strokeBorder(Theme.stroke, lineWidth: 1)
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    Task {
+                        Haptics.tap()
+                        _ = await cloud.signInWithToken(tokenField)
+                    }
+                } label: {
+                    Text("Войти по токену")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+                .buttonStyle(.plain)
+                .disabled(cloud.busy || tokenField.isEmpty)
+
+                Button {
+                    openURL(GitHub.newTokenURL)
+                } label: {
+                    Text("Где взять токен")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.textMute)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Text("Токен нужен редко: codespace и scopes `codespace`, `repo`. Для GitHub App вместо classic-токена нужен свой client_id выше.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(Theme.textMute)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.top, 2)
+        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
     // ── Вошли ───────────────────────────────────────────────

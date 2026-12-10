@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 // ─────────────────────────────────────────────────────────────
 //  Связка «GitHub → codespace → мост». Живёт отдельно от AppStore,
@@ -26,6 +27,8 @@ final class CloudController: ObservableObject {
     @Published var repoFullName: String = "catdiaspop-cpu/Projc"
     @Published var devcontainerPath: String = ".devcontainer/agy/devcontainer.json"
     @Published private(set) var busy = false
+    /// client_id есть прямо в приложении: вписывается в настройках, не в сборке.
+    @Published var clientIDField: String = ""
 
     private var pollTask: Task<Void, Never>?
     private let keychainAccount = "github-token"
@@ -37,12 +40,51 @@ final class CloudController: ObservableObject {
     }
 
     init() {
+        clientIDField = GitHub.clientID
         if isSignedIn {
             phase = .signedIn
             Task {
                 await refreshUser()
                 await refreshCodespaces()
             }
+        }
+    }
+
+    var clientID: String { GitHub.clientID }
+    /// Зашитый client_id (если однажды появится) — тогда поле не нужно.
+    var isBundledClientID: Bool { GitHub.bundledClientID.isEmpty == false }
+    var canUseDeviceFlow: Bool { GitHub.isConfigured }
+
+    func saveClientID(_ value: String) {
+        GitHub.saveClientID(value)
+        clientIDField = GitHub.clientID
+        objectWillChange.send()
+    }
+
+    /// Вход по токену: вставил — проверил — готово. Без OAuth-приложения,
+    /// без пересборки, без настроек репозитория.
+    func signInWithToken(_ raw: String) async -> Bool {
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard token.count > 15 else {
+            phase = .failed("Токен слишком короткий — скопируй целиком.")
+            return false
+        }
+        busy = true
+        phase = .requestingCode
+        do {
+            let user = try await GitHub.currentUser(token: token)
+            Keychain.set(token, for: keychainAccount)
+            login = user.name ?? user.login
+            phase = .signedIn
+            Haptics.success()
+            busy = false
+            await refreshCodespaces()
+            return true
+        } catch {
+            phase = .failed(Self.explain(error))
+            Haptics.error()
+            busy = false
+            return false
         }
     }
 
@@ -56,7 +98,16 @@ final class CloudController: ObservableObject {
             guard let self else { return }
             do {
                 let device = try await GitHub.requestDeviceCode()
+
+                // код в буфер: в браузере останется только вставить его
+                UIPasteboard.general.string = device.userCode
                 self.phase = .waitingForUser(code: device.userCode, secondsLeft: device.expiresIn)
+                Haptics.tap()
+
+                // и сразу открываем страницу подтверждения — как «войти через GitHub»
+                if let url = URL(string: device.verificationURI) {
+                    WebAuth.shared.open(url)
+                }
 
                 let token = try await GitHub.pollForToken(device) { seconds in
                     Task { @MainActor in
@@ -66,11 +117,13 @@ final class CloudController: ObservableObject {
                     }
                 }
                 Keychain.set(token, for: self.keychainAccount)
+                WebAuth.shared.close()
                 self.phase = .signedIn
                 Haptics.success()
                 await self.refreshUser()
                 await self.refreshCodespaces()
             } catch is CancellationError {
+                WebAuth.shared.close()
                 self.phase = self.isSignedIn ? .signedIn : .idle
             } catch {
                 self.phase = .failed(Self.explain(error))
@@ -81,6 +134,7 @@ final class CloudController: ObservableObject {
     }
 
     func cancelSignIn() {
+        WebAuth.shared.close()
         pollTask?.cancel()
         pollTask = nil
         busy = false
