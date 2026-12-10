@@ -23,12 +23,6 @@ struct SettingsScreen: View {
         (URL(string: baseURL.trimmingCharacters(in: .whitespaces))?.host ?? "").hasSuffix("app.github.dev")
     }
 
-    /// Если ключ вписан, а мост ещё не знает его — сначала отдаём ключ мосту.
-    private func pushKeyIfNeeded(_ address: String) async {
-        let key = apiKey.trimmingCharacters(in: .whitespaces)
-        guard !key.isEmpty, let base = URL(string: address) else { return }
-        try? await GitHubCodespaces.configure(token: cloud.token, baseURL: base, key: key, model: model)
-    }
 
     var body: some View {
         NavigationStack {

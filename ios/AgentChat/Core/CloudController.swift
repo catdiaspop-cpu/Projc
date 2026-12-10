@@ -171,8 +171,6 @@ final class CloudController: ObservableObject {
         }
     }
 
-    /// Поднять codex-окружение и вернуть адрес моста.
-    @discardableResult
     /// Один шаг для пользователя: поднять окружение, отдать мосту ключ шлюза
     /// (если он вписан) и вернуть адрес, который сразу годится для чата.
     @discardableResult

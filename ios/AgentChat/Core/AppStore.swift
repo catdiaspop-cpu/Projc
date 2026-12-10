@@ -292,7 +292,7 @@ final class AppStore: ObservableObject {
         guard (200..<300).contains(http.statusCode) else {
             // 401 без объяснения — это и был наш главный баг.
             // Мост теперь всегда пишет причину, поэтому показываем её.
-            throw APIError.status(http.statusCode, await Self.serverMessage(bytes))
+            throw APIError.status(http.statusCode, await FailureBody.message(bytes))
         }
 
         var buffer = ""
@@ -544,13 +544,15 @@ enum APIError: Error {
     case status(Int, String? = nil)
 }
 
-extension APIError {
+enum FailureBody {
     /// Тело отказа читаем один раз и достаём `error.message` — мост теперь
     /// всегда объясняет 401 словами, и эти слова надо показать, а не терять.
-    private static func serverMessage(_ bytes: URLSession.AsyncBytes) async -> String? {
+    static func message(_ bytes: URLSession.AsyncBytes) async -> String? {
         var text = ""
         var iter = bytes.makeAsyncIterator()
-        while text.utf8.count < 4096, let line = try? await iter.next() { text += line }
+        while text.utf8.count < 4096, let chunk = try? await iter.next() {
+            text += String(decoding: chunk, as: UTF8.self)
+        }
         guard let data = text.data(using: .utf8), !data.isEmpty else { return nil }
         struct Envelope: Decodable {
             struct Inner: Decodable { let message: String? }
