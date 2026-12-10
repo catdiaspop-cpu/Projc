@@ -23,7 +23,7 @@ struct ChatScreen: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 14) {
+                    LazyVStack(spacing: store.settings.compactMode ? 8 : 14) {
                         if store.messages.isEmpty {
                             HeroBlock(onSuggestion: send, onSuggestionCloud: onCloud)
                                 .padding(.top, 12)
@@ -35,7 +35,8 @@ struct ChatScreen: View {
                                     isLast: message.id == store.messages.last?.id && !store.isStreaming,
                                     copied: copiedID == message.id,
                                     onCopy: { copy(message) },
-                                    onRegenerate: { store.regenerate() }
+                                    onRegenerate: { store.regenerate() },
+                                    showTime: store.settings.showTimestamps
                                 )
                                 .id(message.id)
                             }
@@ -397,13 +398,17 @@ struct Composer: View {
 
                 TextField(pending.isEmpty ? "Спроси что-нибудь…" : "Подпись к вложению…",
                           text: $draft, axis: .vertical)
-                    .font(.system(size: 16))
+                    .font(.system(size: store.settings.fontSize))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1...5)
                     .focused(focused)
                     .padding(.vertical, 9)
                     .padding(.leading, 4)
-                    .submitLabel(.return)
+                    .submitLabel(store.settings.sendOnEnter ? .send : .return)
+                    .onSubmit {
+                        guard store.settings.sendOnEnter, canSend else { return }
+                        onSend(draft)
+                    }
 
                 if store.isStreaming {
                     Button(action: onStop) {

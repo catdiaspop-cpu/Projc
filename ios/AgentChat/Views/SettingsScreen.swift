@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsScreen: View {
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var cloud: CloudController
     @Environment(\.dismiss) private var dismiss
 
     @State private var baseURL = ""
@@ -12,6 +13,10 @@ struct SettingsScreen: View {
     @State private var showModels = false
     @State private var probe: ProbeResult?
     @State private var probing = false
+    @State private var confirmRemoveToken = false
+    @State private var confirmWipe = false
+    @State private var rebuilding = false
+    @State private var cloudNote: String?
 
     var body: some View {
         NavigationStack {
@@ -171,6 +176,51 @@ struct SettingsScreen: View {
                                 )
                         }
 
+                        Toggle(isOn: $store.settings.sendOnEnter) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Отправлять по Enter")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(Theme.text)
+                                Text("выключено — Enter переносит строку")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.textMute)
+                            }
+                        }
+                        .tint(Theme.accent)
+
+                        Toggle(isOn: $store.settings.compactMode) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Компактные сообщения")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(Theme.text)
+                                Text("меньше отступов, больше текста на экране")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.textMute)
+                            }
+                        }
+                        .tint(Theme.accent)
+
+                        Toggle(isOn: $store.settings.showTimestamps) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Время у сообщений")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(Theme.text)
+                                Text("показывать, когда пришёл ответ")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.textMute)
+                            }
+                        }
+                        .tint(Theme.accent)
+
+                        fieldRow("Размер текста", hint: "\(Int(store.settings.fontSize)) pt") {
+                            HStack(spacing: 10) {
+                                Text("A").font(.system(size: 12)).foregroundStyle(Theme.textMute)
+                                Slider(value: $store.settings.fontSize, in: 14...20, step: 1)
+                                    .tint(Theme.accent)
+                                Text("A").font(.system(size: 19)).foregroundStyle(Theme.textMute)
+                            }
+                        }
+
                         Toggle(isOn: $store.demoMode) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Демо-режим")
@@ -182,6 +232,124 @@ struct SettingsScreen: View {
                             }
                         }
                         .tint(Theme.accent)
+                    }
+
+                    section("Окружение и доступ") {
+                        if cloud.isSignedIn {
+                            cloudRow(
+                                title: "GitHub",
+                                value: cloud.login.isEmpty ? "подключён" : cloud.login,
+                                icon: "checkmark.seal.fill",
+                                tint: Theme.mint
+                            )
+                        } else {
+                            cloudRow(
+                                title: "GitHub",
+                                value: "не подключён",
+                                icon: "person.crop.circle.badge.questionmark",
+                                tint: Theme.textMute
+                            )
+                        }
+
+                        if let codespace = cloud.codespace {
+                            cloudRow(
+                                title: "Codespace",
+                                value: "\(codespace.name.prefix(18))… · \(codespace.stateTitle)",
+                                icon: "server.rack",
+                                tint: codespace.isRunning ? Theme.mint : Theme.textMute
+                            )
+                        }
+
+                        Button {
+                            Task {
+                                rebuilding = true
+                                cloudNote = nil
+                                if let address = await cloud.bootBridge(recreate: true) {
+                                    store.settings.baseURL = address + "/v1"
+                                    cloudNote = "Окружение создано заново, адрес подставлен в Base URL."
+                                } else if let health = cloud.health {
+                                    cloudNote = CloudController.explainHealth(health)
+                                }
+                                rebuilding = false
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if rebuilding {
+                                    ProgressView().tint(Theme.text).scaleEffect(0.8)
+                                } else {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                        .font(.system(size: 14))
+                                }
+                                Text(rebuilding ? "Пересоздаю окружение…" : "Пересоздать окружение с нуля")
+                                    .font(.system(size: 15, weight: .medium))
+                            }
+                        }
+                        .buttonStyle(GhostButtonStyle())
+                        .disabled(rebuilding || !cloud.isSignedIn)
+
+                        Text("Удаляет текущий codespace вместе с файлами внутри и создаёт новый из репозитория. Нужно, если внутри остался старый devcontainer или мост не поднимается.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textMute)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        if let cloudNote {
+                            HStack(alignment: .top, spacing: 7) {
+                                Image(systemName: "info.circle")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.accent)
+                                Text(cloudNote)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.textDim)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+
+                    section("Данные и доступ") {
+                        Button {
+                            confirmRemoveToken = true
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "key.slash")
+                                    .font(.system(size: 14))
+                                Text("Удалить токен GitHub")
+                                    .font(.system(size: 15, weight: .medium))
+                                Spacer()
+                                if !cloud.isSignedIn {
+                                    Text("не задан")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.textMute)
+                                }
+                            }
+                            .foregroundStyle(cloud.isSignedIn ? Theme.rose : Theme.textMute)
+                        }
+                        .buttonStyle(GhostButtonStyle())
+                        .disabled(!cloud.isSignedIn)
+
+                        Text("Токен лежит в Keychain телефона. После удаления codespace останется твоим — зайти в него можно будет только после нового входа.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textMute)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Divider().overlay(Theme.strokeSoft)
+
+                        Button {
+                            confirmWipe = true
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 13))
+                                Text("Стереть все чаты и файлы")
+                                    .font(.system(size: 15, weight: .medium))
+                            }
+                            .foregroundStyle(Theme.rose)
+                        }
+                        .buttonStyle(GhostButtonStyle())
+
+                        Text("Удаляет историю переписки и вложения с устройства. Ключи и окружение остаются.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textMute)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
 
                     section("Проверка") {
@@ -218,6 +386,28 @@ struct SettingsScreen: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Theme.bgSoft.ignoresSafeArea())
+            .confirmationDialog("Удалить токен GitHub?",
+                                isPresented: $confirmRemoveToken, titleVisibility: .visible) {
+                Button("Удалить токен", role: .destructive) {
+                    cloud.signOut()
+                    Haptics.success()
+                    cloudNote = "Токен удалён из Keychain. Войти можно заново — по коду или по новому токену."
+                }
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("Чтобы снова пользоваться codespace, нужно будет войти в GitHub заново.")
+            }
+            .confirmationDialog("Стереть все чаты?",
+                                isPresented: $confirmWipe, titleVisibility: .visible) {
+                Button("Стереть всё", role: .destructive) {
+                    store.deleteAllChats()
+                    Haptics.success()
+                    cloudNote = "История и вложения удалены."
+                }
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("Действие необратимо: переписка и вложенные файлы удалятся с устройства.")
+            }
             .navigationTitle("Настройки")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -237,6 +427,22 @@ struct SettingsScreen: View {
             apiKey = store.settings.apiKey
             model = store.settings.model
             systemPrompt = store.settings.systemPrompt
+        }
+    }
+
+    private func cloudRow(title: String, value: String, icon: String, tint: Color) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: 13))
+                .foregroundStyle(tint)
+            Text(title)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Theme.text)
+            Spacer()
+            Text(value)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Theme.textMute)
+                .lineLimit(1)
         }
     }
 
@@ -295,12 +501,12 @@ struct SettingsScreen: View {
             ? (store.models.first ?? KnownModels.fallback[0])
             : pickedModel
 
-        store.settings = Settings(
-            baseURL: trimmedBase,
-            apiKey: trimmedKey,
-            model: finalModel,
-            systemPrompt: systemPrompt
-        )
+        var next = store.settings
+        next.baseURL = trimmedBase
+        next.apiKey = trimmedKey
+        next.model = finalModel
+        next.systemPrompt = systemPrompt
+        store.settings = next
         Haptics.success()
         dismiss()
     }

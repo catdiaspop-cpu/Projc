@@ -106,6 +106,18 @@ final class AppStore: ObservableObject {
         persistChats()
     }
 
+    /// Полная очистка: история, вложения, но ключи остаются.
+    func deleteAllChats() {
+        for chat in chats {
+            for message in chat.messages {
+                message.attachments.forEach(AttachmentStore.delete)
+            }
+        }
+        chats.removeAll()
+        _ = newChat()
+        persistChats()
+    }
+
     func clearActive() {
         guard let i = activeIndex else { return }
         for m in chats[i].messages { m.attachments.forEach(AttachmentStore.delete) }

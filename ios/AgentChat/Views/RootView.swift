@@ -38,6 +38,7 @@ struct RootView: View {
         .sheet(isPresented: $showSettings) {
             SettingsScreen()
                 .environmentObject(store)
+                .environmentObject(cloud)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(Theme.bgSoft)

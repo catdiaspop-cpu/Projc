@@ -5,48 +5,103 @@ import SwiftUI
 // ─────────────────────────────────────────────────────────────
 
 // ── Анимированный орб ───────────────────────────────────────
+//  Цельная сфера: без квадрата внутри, только мягкий свет,
+//  стеклянный блик и знак по центру.
 struct OrbView: View {
     var size: CGFloat = 96
     @State private var spin = false
     @State private var float = false
+    @State private var breathe = false
 
     var body: some View {
         ZStack {
+            // внешнее свечение
             Circle()
-                .fill(Theme.orbGradient)
-                .frame(width: size, height: size)
-                .blur(radius: size * 0.18)
-                .opacity(0.75)
-                .rotationEffect(.degrees(spin ? 360 : 0))
-                .animation(.linear(duration: 9).repeatForever(autoreverses: false), value: spin)
+                .fill(Theme.accent.opacity(0.5))
+                .frame(width: size * 0.9, height: size * 0.9)
+                .blur(radius: size * 0.28)
+                .opacity(breathe ? 0.75 : 0.45)
+                .animation(.easeInOut(duration: 4).repeatForever(autoreverses: true), value: breathe)
 
-            ZStack {
-                RoundedRectangle(cornerRadius: size * 0.33, style: .continuous)
-                    .fill(
-                        RadialGradient(
-                            colors: [Color(hex: 0x1B2740), Color(hex: 0x0A0E16)],
-                            center: .init(x: 0.3, y: 0.22),
-                            startRadius: 2,
-                            endRadius: size * 0.9
+            // сам шар: тёмная сфера с подсветкой сверху
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            Color(hex: 0x2A3B63),
+                            Color(hex: 0x141C2E),
+                            Color(hex: 0x080B12),
+                        ],
+                        center: .init(x: 0.32, y: 0.24),
+                        startRadius: 1,
+                        endRadius: size * 0.62
+                    )
+                )
+                .frame(width: size * 0.82, height: size * 0.82)
+                .overlay(
+                    // блик
+                    Circle()
+                        .fill(
+                            LinearGradient(
+                                colors: [.white.opacity(0.22), .clear],
+                                startPoint: .topLeading,
+                                endPoint: .center
+                            )
                         )
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: size * 0.33, style: .continuous)
-                            .strokeBorder(Color(hex: 0x24324A), lineWidth: 1)
-                    )
+                        .frame(width: size * 0.82, height: size * 0.82)
+                        .mask(
+                            Circle().frame(width: size * 0.82, height: size * 0.82)
+                        )
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [Color(hex: 0x4B6BD6).opacity(0.55), Color(hex: 0x1A2338).opacity(0.2)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1
+                        )
+                        .frame(width: size * 0.82, height: size * 0.82)
+                )
 
-                SpeechMark()
-                    .fill(Theme.accentGradient)
-                    .frame(width: size * 0.46, height: size * 0.46)
-                    .shadow(color: Theme.accent.opacity(0.5), radius: size * 0.09)
-            }
-            .frame(width: size * 0.68, height: size * 0.68)
-            .shadow(color: Theme.accent.opacity(0.45), radius: size * 0.22, y: size * 0.1)
-            .offset(y: float ? -3 : 3)
-            .animation(.easeInOut(duration: 3.2).repeatForever(autoreverses: true), value: float)
+            // вращающееся кольцо-градиент по краю сферы
+            Circle()
+                .trim(from: 0, to: 0.55)
+                .stroke(
+                    AngularGradient(
+                        colors: [
+                            Color(hex: 0x7DD3FC).opacity(0.9),
+                            Color(hex: 0x6E8BFF).opacity(0.7),
+                            Color(hex: 0xA855F7).opacity(0.85),
+                            Color(hex: 0x7DD3FC).opacity(0.0),
+                        ],
+                        center: .center
+                    ),
+                    style: StrokeStyle(lineWidth: size * 0.035, lineCap: .round)
+                )
+                .frame(width: size * 0.84, height: size * 0.84)
+                .rotationEffect(.degrees(spin ? 360 : 0))
+                .animation(.linear(duration: 7).repeatForever(autoreverses: false), value: spin)
+
+            // знак приложения
+            SpeechMark()
+                .fill(
+                    LinearGradient(
+                        colors: [Color(hex: 0xBFD0FF), .white],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .frame(width: size * 0.3, height: size * 0.3)
+                .shadow(color: Theme.accent.opacity(0.8), radius: size * 0.08)
         }
         .frame(width: size, height: size)
-        .onAppear { spin = true; float = true }
+        .scaleEffect(breathe ? 1.03 : 0.99)
+        .offset(y: float ? -4 : 4)
+        .animation(.easeInOut(duration: 3.4).repeatForever(autoreverses: true), value: float)
+        .onAppear { spin = true; float = true; breathe = true }
         .drawingGroup()
     }
 }
@@ -106,10 +161,14 @@ struct ChipView: View {
 
 // ── Пузырь сообщения ────────────────────────────────────────
 struct MessageBubble: View {
+    @EnvironmentObject private var store: AppStore
     let message: ChatMessage
+
+    private var storeFontSize: CGFloat { store.settings.fontSize }
     var streaming: Bool = false
     var isLast: Bool = false
     var copied: Bool = false
+    var showTime: Bool = false
     let onCopy: () -> Void
     var onRegenerate: () -> Void = {}
 
@@ -123,7 +182,7 @@ struct MessageBubble: View {
                         }
                         if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Text(message.text)
-                                .font(.system(size: 16))
+                                .font(.system(size: storeFontSize))
                                 .foregroundStyle(.white)
                         }
                     }
@@ -192,6 +251,12 @@ struct MessageBubble: View {
         }
         .frame(maxWidth: .infinity, alignment: message.role == .user ? .trailing : .leading)
     }
+
+    private static let time: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
 }
 
 // ── «Печатает» ──────────────────────────────────────────────

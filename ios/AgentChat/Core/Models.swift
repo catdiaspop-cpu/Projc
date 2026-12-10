@@ -36,6 +36,11 @@ struct Settings: Codable, Equatable {
     var apiKey: String = ""
     var model: String = "gpt-6.2-astra"
     var systemPrompt: String = ""
+    /// настройки интерфейса — чтобы приложение можно было подогнать под себя
+    var compactMode: Bool = false
+    var fontSize: Double = 16
+    var sendOnEnter: Bool = false
+    var showTimestamps: Bool = false
 
     /// Для запросов нужны и ключ, и рабочий адрес.
     var isConfigured: Bool {
