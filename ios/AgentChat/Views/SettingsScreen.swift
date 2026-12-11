@@ -110,7 +110,8 @@ struct SettingsScreen: View {
 
     /// Мост принимает GitHub-токен, ключ шлюза ему не нужен.
     private var isBridgeAddress: Bool {
-        (URL(string: baseURL.trimmingCharacters(in: .whitespaces))?.host ?? "").hasSuffix("app.github.dev")
+        let host = URL(string: baseURL.trimmingCharacters(in: .whitespaces))?.host ?? ""
+        return host.hasSuffix("app.github.dev") || host.hasSuffix("trycloudflare.com")
     }
 
 

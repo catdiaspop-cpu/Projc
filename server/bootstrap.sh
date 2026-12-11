@@ -64,18 +64,48 @@ start_bridge() {
 
 start_bridge || warn "причина выше; приложение покажет её в «Диагностике»"
 
-# ── 2. адрес окружения ─────────────────────────────────────
+# ── 2. свой туннель: так делает и официальный codex ─────────
+# Порт 8080 через прокси GitHub ненадёжен (заглушка 200 вместо моста),
+# поэтому поднимаем собственный туннель изнутри и публикуем адрес.
+CF_BIN=".bin/cloudflared"
 URL=""
-PORT_DOMAIN="${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}"
-NAME="${CODESPACE_NAME:-${GITHUB_CODESPACE_NAME:-}}"
-[ -n "$NAME" ] && URL="https://${NAME}-${PORT}.${PORT_DOMAIN}"
+
+if [ ! -x "$CF_BIN" ]; then
+  mkdir -p .bin
+  case "$(uname -m)" in aarch64|arm64) A=arm64 ;; *) A=amd64 ;; esac
+  curl -fsSL --connect-timeout 8 --max-time 120 \
+    "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$A" \
+    -o "$CF_BIN" && chmod +x "$CF_BIN" || { warn "cloudflared не скачался"; rm -f "$CF_BIN"; }
+fi
+
+if [ -x "$CF_BIN" ]; then
+  pkill -f "cloudflared tunnel" >/dev/null 2>&1
+  say "Поднимаю туннель…"
+  nohup "$CF_BIN" tunnel --no-autoupdate --url "http://127.0.0.1:$PORT" > tunnel.log 2>&1 &
+  for _ in $(seq 1 40); do
+    URL="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' tunnel.log 2>/dev/null | head -1)"
+    [ -n "$URL" ] && break
+    sleep 1
+  done
+fi
+
+# запасной вариант: прокси Codespaces (может отдавать заглушку)
+if [ -z "$URL" ]; then
+  NAME="${CODESPACE_NAME:-${GITHUB_CODESPACE_NAME:-}}"
+  DOMAIN="${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}"
+  [ -n "$NAME" ] && { URL="https://${NAME}-${PORT}.${DOMAIN}"; warn "туннель не поднялся, пробую адрес Codespaces"; }
+fi
 
 if [ -n "$URL" ]; then
   printf '%s\n' "$URL" > bridge-url.txt
   printf '%s/v1\n' "$URL" > bridge-base.txt
   ok "адрес моста: $URL"
+  # сообщаем мосту, чтобы он опубликовал адрес в репозитории
+  curl -fsS --max-time 8 -X POST "http://127.0.0.1:$PORT/api/endpoint" \
+    -H 'content-type: application/json' \
+    -d "{\"url\":\"$URL\"}" >/dev/null 2>&1 && ok "адрес передан мосту"
 else
-  warn "не Codespaces: внешний адрес не создаю (мост доступен изнутри :$PORT)"
+  warn "внешний адрес не поднялся — мост доступен только изнутри :$PORT"
 fi
 
 # ── 3. отчёт в лог сразу: дальше уже неважно, что не встанет ──

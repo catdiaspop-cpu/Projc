@@ -283,6 +283,82 @@ final class CloudController: ObservableObject {
         return removed
     }
 
+    /// Найти работающий мост сам, без подъёма окружения:
+    ///   1) адрес из репозитория (ветка bridge-endpoint)
+    ///   2) адрес Codespaces
+    ///   3) туннель, о котором сообщает сам мост
+    /// Возвращает рабочий адрес и делает его текущим.
+    @discardableResult
+    func discover(stayQuiet: Bool = false) async -> String? {
+        guard isSignedIn else { return nil }
+        if !stayQuiet { busy = true }
+        defer { if !stayQuiet { busy = false } }
+        endpointNote = nil
+
+        // 1. опубликованный адрес
+        if let published = await GitHubCodespaces.readEndpoint(token: token, repo: repoFullName) {
+            if let live = await verify(published.apiBase, note: "адрес из репозитория") {
+                return live
+            } else {
+                endpointNote = "в репозитории лежит устаревший адрес — возможно, окружение остановлено"
+            }
+        }
+
+        // 2. адрес Codespaces
+        await refreshCodespaces()
+        if let base = bridgeAddress {
+            if let tunnel = await GitHubCodespaces.probeTunnel(baseURL: URL(string: base)!) {
+                lastFound = tunnel
+            }
+            if let live = await verify(base + "/v1", note: "адрес Codespaces") {
+                return live
+            }
+        }
+
+        // 3. туннель, который назвал сам мост
+        if let tunnel = lastFound, let live = await verify(tunnel + "/v1", note: "туннель моста") {
+            return live
+        }
+
+        endpointNote = endpointNote ?? "живой мост не найден: подними окружение или нажми «Пересоздать»"
+        return nil
+    }
+
+    /// Репозиторий, к которому привязаны окружения.
+    var repositoryHint: String { repoFullName }
+
+    /// Публичный адрес туннеля, если мост его сообщил.
+    @Published private(set) var lastFound: String?
+    /// Пометка о поиске адреса — показывается в настройках.
+    @Published private(set) var endpointNote: String?
+
+    /// Проверить адрес и, если это наш мост, сделать его рабочим.
+    private func verify(_ apiBase: String, note: String) async -> String? {
+        guard let url = URL(string: apiBase.trimmedTrailingSlashes + "/health") else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["bridge"] as? String == "agent-chat" else { return nil }
+        health = .ok(
+            driver: json["driver"] as? String ?? "auto",
+            codex: json["codex"] as? String ?? "?",
+            model: json["model"] as? String ?? "?"
+        )
+        needsRebuild = false
+        phase = .ready
+        let base = apiBase.trimmedTrailingSlashes
+        endpointNote = "мост найден: \(note)"
+        // внутренний пароль моста забираем здесь же — он нужен для запросов
+        if let internalToken = json["token"] as? String, !internalToken.isEmpty {
+            bridgeSecret = internalToken
+        }
+        return base
+    }
+
+    /// Внутренний пароль моста: приходит в /health после подтверждения GitHub.
+    @Published var bridgeSecret: String = ""
+
     /// Один шаг для пользователя: поднять окружение, отдать мосту ключ шлюза
     /// (если он вписан) и вернуть адрес, который сразу годится для чата.
     @discardableResult

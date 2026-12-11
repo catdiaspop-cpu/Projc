@@ -28,7 +28,7 @@ struct RootView: View {
         }
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: showChats)
         .sheet(isPresented: $showCloud) {
-            CloudScreen()
+            BridgeScreen()
                 .environmentObject(store)
                 .environmentObject(cloud)
                 .presentationDetents([.large])

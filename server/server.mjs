@@ -155,6 +155,7 @@ async function writeCodexConfig(model) {
   log('config.toml для codex записан: model=' + model);
 }
 
+let TUNNEL_URL = '';   // публичный адрес туннеля, если он поднят
 let _codexCache = null;
 async function codexAvailable() {
   if (_codexCache !== null) return _codexCache;
@@ -167,6 +168,77 @@ async function codexAvailable() {
   } catch { _codexCache = false; }
   log('codex доступен: ' + _codexCache);
   return _codexCache;
+}
+
+/* ── Адрес туннеля в репозитории ──────────────────────────────
+   Как у официального codex: клиент не обязан знать, где живёт окружение.
+   Мост сам публикует свой публичный адрес в ветку `bridge-endpoint`,
+   а приложение читает его оттуда — заходить в терминал не нужно.
+   Токен GitHub уже есть внутри Codespaces. */
+const ENDPOINT_REF = process.env.BRIDGE_ENDPOINT_REF || 'bridge-endpoint';
+const ENDPOINT_PATH = '.bridge-endpoint.json';
+
+function ghAuth() {
+  return process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
+}
+
+async function publishEndpoint(url) {
+  const token = ghAuth();
+  const repo = process.env.GITHUB_REPOSITORY || '';
+  if (!token || !repo) { log('адрес не публикую: нет GITHUB_TOKEN/репозитория'); return false; }
+  const payload = {
+    url,
+    port: PORT,
+    codespace: process.env.CODESPACE_NAME || '',
+    owner: OWNER || '',
+    updated: new Date().toISOString(),
+  };
+  try {
+    const api = 'https://api.github.com';
+    const headers = {
+      authorization: 'Bearer ' + token,
+      accept: 'application/vnd.github+json',
+      'user-agent': 'agent-chat-bridge',
+      'content-type': 'application/json',
+    };
+    // текущий файл на ветке (может не быть)
+    let sha = null;
+    const cur = await fetch(api + `/repos/${repo}/contents/${ENDPOINT_PATH}?ref=${ENDPOINT_REF}`, { headers });
+    if (cur.ok) {
+      const j = await cur.json().catch(() => null);
+      sha = j?.sha || null;
+    }
+    const body = {
+      message: 'bridge: адрес окружения ' + (payload.codespace || ''),
+      content: Buffer.from(JSON.stringify(payload, null, 2)).toString('base64'),
+      branch: ENDPOINT_REF,
+    };
+    if (sha) body.sha = sha;
+
+    let r = await fetch(api + `/repos/${repo}/contents/${ENDPOINT_PATH}`, { method: 'PUT', headers, body: JSON.stringify(body) });
+    if (r.status === 422 || r.status === 404) {
+      // ветки ещё нет — создаём от текущей
+      const base = await fetch(api + `/repos/${repo}/git/ref/heads/${process.env.GITHUB_REF_NAME || 'main'}`, { headers });
+      const baseJson = base.ok ? await base.json().catch(() => null) : null;
+      const shaOfBase = baseJson?.object?.sha;
+      if (shaOfBase) {
+        await fetch(api + `/repos/${repo}/git/refs`, {
+          method: 'POST', headers, body: JSON.stringify({ ref: 'refs/heads/' + ENDPOINT_REF, sha: shaOfBase }),
+        });
+        r = await fetch(api + `/repos/${repo}/contents/${ENDPOINT_PATH}`, { method: 'PUT', headers, body: JSON.stringify(body) });
+      }
+    }
+    if (!r.ok) {
+      const text = await r.text().catch(() => '');
+      log('адрес не опубликован: HTTP ' + r.status + ' ' + text.slice(0, 200));
+      return false;
+    }
+    log('адрес опубликован в ' + ENDPOINT_REF + ': ' + url);
+    return true;
+  } catch (e) {
+    log('адрес не опубликован: ' + e.message);
+    return false;
+  }
 }
 
 /** Разбор JSONL от `codex exec --json`. Схема меняется между версиями,
@@ -532,6 +604,11 @@ const server = http.createServer(async (req, res) => {
       driver: DRIVER || 'auto',
       codex: _codexCache === null ? 'не проверялся' : (_codexCache ? 'есть' : 'нет'),
       owner: OWNER || 'любой GitHub-аккаунт',
+      tunnel: TUNNEL_URL || '',
+      endpoint: ENDPOINT_REF,
+      // внутренний пароль моста: приложение получит его после проверки
+      // GitHub-токена и дальше ходит с ним (ключ шлюза остаётся внутри)
+      token: TOKEN || '',
       auth: API_KEY ? 'ключ шлюза есть, вход по GitHub-токену' : 'ключа шлюза нет — пришли его на /api/config',
     });
   }
@@ -670,6 +747,19 @@ const server = http.createServer(async (req, res) => {
 
 /* Всё, что доступно уже авторизованному клиенту. */
 async function handleAuthed(req, res, path) {
+  /* Туннель стучится сюда и сообщает свой публичный адрес.
+     Пока адрес не пришёл, /health честно говорит tunnel: false. */
+  if (path === '/api/endpoint' && req.method === 'POST') {
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch { body = null; }
+    const url = typeof body?.url === 'string' && /^https:\/\//.test(body.url) ? body.url : '';
+    if (!url) return send(res, 400, { error: { message: 'Нужен url с https://' } });
+    TUNNEL_URL = url;
+    log('туннель сообщил адрес: ' + url);
+    publishEndpoint(url);
+    return send(res, 200, { ok: true, url });
+  }
+
   /* Диагностика для приложения: видно, что с мостом, не открывая терминал. */
   if (path === '/api/diag' && req.method === 'GET') {
     const fs = await import('node:fs');

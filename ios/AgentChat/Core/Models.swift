@@ -56,6 +56,12 @@ struct Settings: Codable, Equatable {
 
     var hasValidURL: Bool { Settings.isValidURL(baseURL) }
 
+    /// Адрес ведёт на мост, а не прямо в шлюз.
+    var isBridgeAddress: Bool {
+        let host = URL(string: baseURL)?.host ?? ""
+        return host.hasSuffix("app.github.dev") || host.hasSuffix("trycloudflare.com")
+    }
+
     static func isValidURL(_ raw: String) -> Bool {
         guard let url = URL(string: raw.trimmingCharacters(in: .whitespaces)),
               let scheme = url.scheme?.lowercased(),

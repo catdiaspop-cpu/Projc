@@ -278,8 +278,50 @@ enum GitHubCodespaces {
         _ = try await send(request("/user/codespaces/\(name)/stop", method: "POST", token: token))
     }
 
+    /// Адрес окружения, опубликованный мостом в ветке `bridge-endpoint`.
+    /// Это и есть аналог того, как codex находит свой сервер: приложению
+    /// не нужно знать имя контейнера — адрес лежит в репозитории.
+    static func readEndpoint(token: String, repo: String,
+                             ref: String = "bridge-endpoint") async -> PublishedEndpoint? {
+        let url = URL(string: "https://api.github.com/repos/\(repo)/contents/.bridge-endpoint.json?ref=\(ref)")!
+        var request = URLRequest(url: url)
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("AgentChat", forHTTPHeaderField: "User-Agent")
+        request.timeoutInterval = 20
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+        struct Payload: Decodable { let content: String? }
+        guard let payload = try? JSONDecoder().decode(Payload.self, from: data),
+              let encoded = payload.content?.replacingOccurrences(of: "\n", with: ""),
+              let raw = Data(base64Encoded: encoded) else { return nil }
+        return try? JSONDecoder().decode(PublishedEndpoint.self, from: raw)
+    }
+
+    /// Что мост о себе публикует.
+    struct PublishedEndpoint: Decodable {
+        let url: String
+        let port: Int?
+        let codespace: String?
+        let owner: String?
+        let updated: String?
+
+        var apiBase: String { url.trimmedTrailingSlashes + "/v1" }
+    }
+
     /// Проверка, что на порту действительно живёт наш мост.
     /// 404 от GitHub означает «порт не проброшен»: внутри ничего не слушает.
+    /// Адрес туннеля, который мост сам о себе сообщает (если есть).
+    static func probeTunnel(baseURL: URL, timeout: TimeInterval = 20) async -> String? {
+        var request = URLRequest(url: baseURL.appendingPathComponent("health"))
+        request.timeoutInterval = timeout
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["bridge"] as? String == "agent-chat" else { return nil }
+        let tunnel = json["tunnel"] as? String ?? ""
+        return tunnel.hasPrefix("https://") ? tunnel : nil
+    }
+
     static func probeBridge(baseURL: URL, timeout: TimeInterval = 20) async -> BridgeHealth {
         var request = URLRequest(url: baseURL.appendingPathComponent("health"))
         request.timeoutInterval = timeout
@@ -287,7 +329,8 @@ enum GitHubCodespaces {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse else { return .unreachable }
             if http.statusCode == 200,
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               json["bridge"] as? String == "agent-chat" {
                 return .ok(
                     driver: json["driver"] as? String ?? "?",
                     codex: json["codex"] as? String ?? "?",
