@@ -115,18 +115,18 @@ struct ProjectScreen: View {
 
     @ViewBuilder
     private var content: some View {
-        guard let workspace else {
-            EmptyState(text: "Этот чат не агентский — файлов у него нет")
-            return
-        }
-        if tab == .files {
-            if let path {
-                fileViewer(workspace: workspace, path: path)
+        if let workspace {
+            if tab == .files {
+                if let path {
+                    fileViewer(workspace: workspace, path: path)
+                } else {
+                    fileBrowser(workspace: workspace)
+                }
             } else {
-                fileBrowser(workspace: workspace)
+                previewView(workspace: workspace)
             }
         } else {
-            previewView(workspace: workspace)
+            EmptyState(text: "Этот чат не агентский — файлов у него нет")
         }
     }
 
