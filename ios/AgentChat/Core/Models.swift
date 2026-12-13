@@ -1,5 +1,11 @@
 import Foundation
 
+// ─────────────────────────────────────────────────────────────
+//  Модели данных. Никаких сетевых слоёв и «мостов»: приложение
+//  ходит в OpenAI-совместимый шлюз напрямую, а всё агентское
+//  живёт локально — в файловой системе чата.
+// ─────────────────────────────────────────────────────────────
+
 // ── Сообщение ────────────────────────────────────────────────
 struct ChatMessage: Identifiable, Codable, Equatable {
     enum Role: String, Codable { case user, assistant, system }
@@ -14,53 +20,57 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var isDemo = false
     /// вложения пользователя (пусто у ответов ассистента)
     var attachments: [Attachment] = []
+    /// шаги агента: какие инструменты он вызвал и что вышло
+    var steps: [AgentStep] = []
 
     var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
 // ── Чат ──────────────────────────────────────────────────────
 struct Chat: Identifiable, Codable, Equatable {
+    enum Mode: String, Codable {
+        case chat   // просто разговор
+        case agent  // работа с файлами проекта
+    }
+
     var id = UUID()
     var title: String = ""
     var messages: [ChatMessage] = []
     var createdAt = Date()
+    var mode: Mode = .chat
+    /// имя папки проекта внутри хранилища приложения (только для агентских)
+    var workspaceID: String?
+    var lastActivity = Date()
 
     var displayTitle: String {
-        title.isEmpty ? "Новый чат" : title
+        title.isEmpty ? (mode == .agent ? "Новый агент" : "Новый чат") : title
     }
+
+    var isAgent: Bool { mode == .agent }
 }
 
-// ── Настройки подключения ────────────────────────────────────
+// ── Настройки ────────────────────────────────────────────────
 struct Settings: Codable, Equatable {
     var baseURL: String = "https://agentrouter.org/v1"
-    /// Ключ шлюза. Через мост он не нужен: мост держит его у себя,
-    /// а приложение ходит по GitHub-токену.
     var apiKey: String = ""
-    var model: String = "gpt-6.2-astra"
+    var model: String = "gpt-5.6-sol"
     var systemPrompt: String = ""
-    /// настройки интерфейса — чтобы приложение можно было подогнать под себя
+
+    // интерфейс
     var compactMode: Bool = false
     var fontSize: Double = 16
     var sendOnEnter: Bool = false
     var showTimestamps: Bool = false
+    /// показывать шаги агента раскрытыми
+    var expandSteps: Bool = true
+    /// аккуратно переносить длинные блоки кода
+    var wrapCode: Bool = true
 
-    /// Мост: адрес есть, ключ не нужен — авторизация по GitHub-токену.
-    var isBridge: Bool {
-        Settings.isValidURL(baseURL) && (URL(string: baseURL)?.host ?? "").hasSuffix("app.github.dev")
-    }
-
-    /// Для запросов нужен рабочий адрес и (для моста — GitHub-токен вместо ключа).
     var isConfigured: Bool {
-        isBridge || !apiKey.trimmingCharacters(in: .whitespaces).isEmpty && hasValidURL
+        !apiKey.trimmingCharacters(in: .whitespaces).isEmpty && hasValidURL
     }
 
     var hasValidURL: Bool { Settings.isValidURL(baseURL) }
-
-    /// Адрес ведёт на мост, а не прямо в шлюз.
-    var isBridgeAddress: Bool {
-        let host = URL(string: baseURL)?.host ?? ""
-        return host.hasSuffix("app.github.dev") || host.hasSuffix("trycloudflare.com")
-    }
 
     static func isValidURL(_ raw: String) -> Bool {
         guard let url = URL(string: raw.trimmingCharacters(in: .whitespaces)),
@@ -76,13 +86,18 @@ struct Settings: Codable, Equatable {
     }
 }
 
-// ── Модели ──────────────────────────────────────────────────
-//  Список по умолчанию — то, что реально доступно в группе `default`.
-//  Полный список подтягивается с /v1/models кнопкой в настройках.
+// ── Модели шлюза ─────────────────────────────────────────────
 enum KnownModels {
-    static let fallback = ["gpt-6.2-astra", "gpt-6.2-sol"]
+    /// Список по умолчанию, пока не спросили /v1/models.
+    static let fallback = [
+        "gpt-5.6-sol", "gpt-6-astra", "claude-opus-5",
+        "glm-5.3", "deepseek-v4-flash", "gemini-4-neon",
+    ]
 
-    static func isGemini(_ m: String) -> Bool {
-        m.lowercased().contains("gemini")
+    /// Модели, которые хуже держат формат вызова инструментов:
+    /// им агентский режим показываем с оговоркой.
+    static func isWeakAtTools(_ m: String) -> Bool {
+        let id = m.lowercased()
+        return id.contains("flash") || id.contains("mini")
     }
 }

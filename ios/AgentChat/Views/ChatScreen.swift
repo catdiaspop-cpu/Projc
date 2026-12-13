@@ -15,11 +15,11 @@ struct ChatScreen: View {
 
     let onSettings: () -> Void
     let onChats: () -> Void
-    var onCloud: () -> Void = {}
+    var onProject: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 0) {
-            TopBar(onChats: onChats, onSettings: onSettings, onCloud: onCloud)
+            TopBar(onChats: onChats, onSettings: onSettings, onProject: onProject)
             messageList
             Composer(
                 draft: $draft,
@@ -66,12 +66,24 @@ struct ChatScreen: View {
             ScrollView {
                 LazyVStack(spacing: store.settings.compactMode ? 8 : 14) {
                     if store.messages.isEmpty {
-                        HeroBlock(onSuggestion: send, onSuggestionCloud: onCloud)
+                        HeroBlock(onSuggestion: send, onNewAgent: { store.setMode(.agent) })
                             .padding(.top, 12)
                     } else {
                         ForEach(store.messages) { message in
                             bubble(for: message)
                         }
+                    }
+                    if let activity = store.agentActivity, store.isStreaming {
+                        HStack(spacing: 7) {
+                            ProgressView().tint(Theme.accent2).scaleEffect(0.7)
+                            Text(activity)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.textMute)
+                                .lineLimit(1)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 6)
+                        .transition(.opacity)
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
@@ -225,17 +237,18 @@ struct ChatScreen: View {
 }
 
 // ── Шапка ───────────────────────────────────────────────────
+/// Слева — чаты, в центре — модель и режим, справа — проект и создание.
 struct TopBar: View {
     @EnvironmentObject private var store: AppStore
-    @EnvironmentObject private var cloud: CloudController
     let onChats: () -> Void
     let onSettings: () -> Void
-    var onCloud: () -> Void = {}
+    var onProject: () -> Void = {}
 
     private var live: Bool { store.settings.isConfigured || store.demoMode }
+    private var isAgent: Bool { store.activeChat?.isAgent ?? false }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 9) {
             Button(action: onChats) {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 17, weight: .semibold))
@@ -243,13 +256,14 @@ struct TopBar: View {
                     .frame(width: 38, height: 38)
                     .background(Circle().fill(Theme.panel.opacity(0.7)))
             }
+
             Spacer(minLength: 0)
 
             Button(action: onSettings) {
                 HStack(spacing: 7) {
                     StatusDot(on: live)
                     Text(store.settings.model)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
                         .layoutPriority(1)
@@ -257,14 +271,13 @@ struct TopBar: View {
                         Text("\(store.streamingSeconds)с")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(Theme.textMute)
-                            .transition(.opacity)
                     } else {
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(Theme.textMute)
                     }
                 }
-                .padding(.horizontal, 13)
+                .padding(.horizontal, 12)
                 .frame(height: 38)
                 .background(
                     Capsule().fill(Theme.panel.opacity(0.85))
@@ -273,14 +286,32 @@ struct TopBar: View {
             }
 
             Spacer(minLength: 0)
-            Button(action: onCloud) {
-                Image(systemName: cloud.isSignedIn ? "cloud.fill" : "cloud")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(cloud.isSignedIn ? Theme.accent : Theme.textDim)
-                    .frame(width: 38, height: 38)
-                    .background(Circle().fill(Theme.panel.opacity(0.7)))
+
+            if isAgent {
+                Button(action: onProject) {
+                    Image(systemName: "folder.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 38, height: 38)
+                        .background(Circle().fill(Theme.panel.opacity(0.7)))
+                }
+            } else {
+                Button {
+                    Haptics.tap()
+                    store.setMode(.agent)
+                } label: {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Theme.accent2)
+                        .frame(width: 38, height: 38)
+                        .background(Circle().fill(Theme.panel.opacity(0.7)))
+                }
             }
-            Button(action: { _ = store.newChat() }) {
+
+            Button {
+                Haptics.tap()
+                _ = store.newChat(mode: isAgent ? .agent : .chat)
+            } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(Theme.textDim)
@@ -296,73 +327,99 @@ struct TopBar: View {
 // ── Стартовый экран ─────────────────────────────────────────
 struct HeroBlock: View {
     let onSuggestion: (String) -> Void
-    var onSuggestionCloud: () -> Void = {}
+    var onNewAgent: () -> Void = {}
     @EnvironmentObject private var store: AppStore
-    @EnvironmentObject private var cloud: CloudController
 
     private var live: Bool { store.settings.isConfigured || store.demoMode }
+    private var isAgent: Bool { store.activeChat?.isAgent ?? false }
+
+    private var suggestions: [(String, String)] {
+        isAgent
+            ? [
+                ("Сделать сайт", "Сделай одностраничный сайт-визитку про кофейню: index.html со стилями внутри."),
+                ("React-старт", "Создай минимальный React-проект на одном файле index.html с React через CDN: счётчик с кнопкой."),
+                ("Лендинг", "Сделай лендинг продукта: заголовок, три преимущества, кнопка. Один index.html."),
+                ("Поправить", "Покажи, что уже есть в проекте, и предложи, что улучшить."),
+              ]
+            : Demo.suggestions
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            OrbView(size: 104)
-                .padding(.top, 16)
-                .padding(.bottom, 14)
+            OrbView(size: 96, tint: isAgent ? Theme.accent2 : Theme.accent)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
 
-            Text(live ? "Чем помочь?" : "Привет")
-                .font(.system(size: 27, weight: .bold, design: .rounded))
+            Text(headline)
+                .font(.system(size: 25, weight: .bold, design: .rounded))
                 .foregroundStyle(Theme.text)
+                .multilineTextAlignment(.center)
 
-            Text(live
-                 ? "Спроси что угодно — можно с фото и файлом"
-                 : "Пока это демонстрация интерфейса.\nПодключи мост в настройках — и ответы станут настоящими.")
-                .font(.system(size: 14))
+            Text(subline)
+                .font(.system(size: 13.5))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Theme.textDim)
-                .padding(.top, 6)
-                .padding(.horizontal, 24)
+                .padding(.top, 5)
+                .padding(.horizontal, 26)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(Demo.suggestions, id: \.0) { title, prompt in
+                    ForEach(suggestions, id: \.0) { title, prompt in
                         ChipView(title: title) { onSuggestion(prompt) }
                     }
                 }
                 .padding(.horizontal, 4)
             }
-            .padding(.top, 20)
+            .padding(.top, 18)
 
-            if !store.settings.isConfigured && !cloud.isSignedIn {
-                Button(action: onSuggestionCloud) {
-                    HStack(spacing: 7) {
-                        Image(systemName: "cloud.fill")
+            if !isAgent {
+                Button {
+                    Haptics.tap()
+                    onNewAgent()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "sparkles")
                             .font(.system(size: 12))
-                        Text("Поднять codex в облаке")
+                        Text("Режим агента: файлы и превью")
                             .font(.system(size: 13, weight: .semibold))
                     }
                     .foregroundStyle(Theme.text)
                     .padding(.horizontal, 16)
                     .frame(height: 42)
                     .background(
-                        Capsule().fill(Theme.accent.opacity(0.16))
-                            .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.4), lineWidth: 1))
+                        Capsule().fill(Theme.accent2.opacity(0.16))
+                            .overlay(Capsule().strokeBorder(Theme.accent2.opacity(0.4), lineWidth: 1))
                     )
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 16)
             }
 
-            if !store.settings.isConfigured {
-                HStack(spacing: 6) {
-                    Image(systemName: "lock.shield")
-                        .font(.system(size: 11))
-                    Text("ключ хранится в Keychain устройства")
-                        .font(.system(size: 11))
+            if !store.settings.isConfigured && !store.demoMode {
+                Button(action: { store.demoMode = true }) {
+                    Text("Показать демо без ключа")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textMute)
                 }
-                .foregroundStyle(Theme.textMute)
-                .padding(.top, 18)
+                .buttonStyle(.plain)
+                .padding(.top, 14)
             }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private var headline: String {
+        guard live else { return "Привет" }
+        return isAgent ? "Что построим?" : "Чем помочь?"
+    }
+
+    private var subline: String {
+        guard live else {
+            return "Впиши ключ в настройках — ответы станут настоящими. Пока можно посмотреть демо."
+        }
+        return isAgent
+            ? "Опиши проект — агент создаст файлы, и превью откроется сразу"
+            : "Спроси что угодно — можно с фото и файлом"
     }
 }
 

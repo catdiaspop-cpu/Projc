@@ -9,6 +9,7 @@ import SwiftUI
 //  стеклянный блик и знак по центру.
 struct OrbView: View {
     var size: CGFloat = 96
+    var tint: Color = Theme.accent
     @State private var spin = false
     @State private var float = false
     @State private var breathe = false
@@ -17,7 +18,7 @@ struct OrbView: View {
         ZStack {
             // внешнее свечение
             Circle()
-                .fill(Theme.accent.opacity(0.5))
+                .fill(tint.opacity(0.5))
                 .frame(width: size * 0.9, height: size * 0.9)
                 .blur(radius: size * 0.28)
                 .opacity(breathe ? 0.75 : 0.45)
@@ -95,7 +96,7 @@ struct OrbView: View {
                     )
                 )
                 .frame(width: size * 0.3, height: size * 0.3)
-                .shadow(color: Theme.accent.opacity(0.8), radius: size * 0.08)
+                .shadow(color: tint.opacity(0.8), radius: size * 0.08)
         }
         .frame(width: size, height: size)
         .scaleEffect(breathe ? 1.03 : 0.99)
@@ -198,7 +199,14 @@ struct MessageBubble: View {
                         TypingDots()
                             .padding(.vertical, 6)
                     } else {
-                        RichText(text: message.text, isError: message.isError)
+                        VStack(alignment: .leading, spacing: 10) {
+                            if !message.steps.isEmpty {
+                                AgentStepsView(steps: message.steps)
+                            }
+                            if !message.isEmpty {
+                                RichText(text: message.text, isError: message.isError)
+                            }
+                        }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 12)
                             .background(
@@ -234,6 +242,11 @@ struct MessageBubble: View {
                                 .foregroundStyle(Theme.textMute)
                         }
                         .buttonStyle(.plain)
+                    }
+                    if !message.steps.isEmpty {
+                        Text("\(message.steps.count) шаг(ов)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textMute)
                     }
                     if message.isDemo {
                         Text("демо · без сети")
@@ -290,5 +303,68 @@ struct StatusDot: View {
                     .stroke(on ? Theme.mint.opacity(0.35) : .clear, lineWidth: 4)
                     .blur(radius: 2)
             )
+    }
+}
+
+// ── Шаги агента ─────────────────────────────────────────────
+/// Компактная лента действий: видно, что агент открыл, создал и поправил.
+struct AgentStepsView: View {
+    @EnvironmentObject private var store: AppStore
+    let steps: [AgentStep]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.accent2)
+                Text("что сделал агент")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.textMute)
+            }
+
+            if store.settings.expandSteps {
+                ForEach(steps) { step in
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: step.icon)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(color(for: step.kind))
+                            .frame(width: 14)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(step.target.isEmpty ? step.title : step.target)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text("\(step.title) · \(step.result)")
+                                .font(.system(size: 10))
+                                .foregroundStyle(Theme.textMute)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Theme.bgSoft)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Theme.strokeSoft, lineWidth: 1)
+                )
+        )
+    }
+
+    private func color(for kind: AgentStep.Kind) -> Color {
+        switch kind {
+        case .error: return Theme.rose
+        case .write, .create: return Theme.mint
+        case .edit: return Theme.accent
+        case .delete: return Theme.rose
+        case .run: return Theme.amber
+        default: return Theme.textDim
+        }
     }
 }

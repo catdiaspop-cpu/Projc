@@ -34,9 +34,15 @@ struct DrawerOverlay: View {
                 .padding(.top, 14)
                 .padding(.bottom, 12)
 
-                Button {
-                    _ = store.newChat()
-                    close()
+                Menu {
+                    Button {
+                        _ = store.newChat(mode: .chat)
+                        close()
+                    } label: { Label("Обычный чат", systemImage: "bubble.left.and.bubble.right") }
+                    Button {
+                        _ = store.newChat(mode: .agent)
+                        close()
+                    } label: { Label("Агент: файлы и превью", systemImage: "sparkles") }
                 } label: {
                     HStack(spacing: 9) {
                         Image(systemName: "plus")
@@ -44,6 +50,9 @@ struct DrawerOverlay: View {
                         Text("Новый чат")
                             .font(.system(size: 15, weight: .semibold))
                         Spacer()
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Theme.textMute)
                     }
                     .foregroundStyle(Theme.text)
                     .padding(.horizontal, 14)
@@ -168,8 +177,15 @@ struct ChatRow: View {
         HStack(spacing: 8) {
             Button(action: onSelect) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(chat.displayTitle)
-                        .font(.system(size: 14.5, weight: isActive ? .semibold : .regular))
+                    HStack(spacing: 5) {
+                        if chat.isAgent {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(Theme.accent2)
+                        }
+                        Text(chat.displayTitle)
+                            .font(.system(size: 14.5, weight: isActive ? .semibold : .regular))
+                    }
                         .foregroundStyle(isActive ? Theme.text : Theme.textDim)
                         .lineLimit(1)
                     if !chat.messages.isEmpty {
