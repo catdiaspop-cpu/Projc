@@ -195,14 +195,11 @@ struct MessageBubble: View {
                         )
                         .shadow(color: .black.opacity(0.3), radius: 12, y: 5)
                 } else {
-                    if message.isEmpty && streaming {
+                    if message.isEmpty && streaming && message.steps.isEmpty {
                         TypingDots()
                             .padding(.vertical, 6)
                     } else {
                         VStack(alignment: .leading, spacing: 10) {
-                            if !message.steps.isEmpty {
-                                AgentStepsView(steps: message.steps)
-                            }
                             if !message.isEmpty {
                                 RichText(text: message.text, isError: message.isError)
                             }
@@ -251,6 +248,15 @@ struct MessageBubble: View {
                                     )
                             )
                     }
+
+                    // Плашка инструментов — отдельной карточкой под пузырём:
+                    // в самом пузыре она сливалась с текстом и терялась.
+                    if !message.steps.isEmpty {
+                        AgentStepsView(steps: message.steps, live: streaming)
+                            .frame(maxWidth: UIScreen.main.bounds.width * 0.86,
+                                   alignment: .leading)
+                            .padding(.top, 2)
+                    }
                 }
             }
             .frame(maxWidth: UIScreen.main.bounds.width * 0.86,
@@ -263,11 +269,6 @@ struct MessageBubble: View {
                     if store.settings.showTimestamps {
                         Text(Self.time.string(from: message.createdAt))
                             .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(Theme.textMute)
-                    }
-                    if !message.steps.isEmpty {
-                        Label("\(message.steps.count)", systemImage: "checklist")
-                            .font(.system(size: 10.5))
                             .foregroundStyle(Theme.textMute)
                     }
                     if message.isDemo {
@@ -333,16 +334,18 @@ struct StatusDot: View {
     }
 }
 
-// ── Шаги агента ─────────────────────────────────────────────
-/// Плашка действий: каждый вызов инструмента виден отдельной строкой,
-/// с иконкой, путём и результатом. Сверху — сводка, тап раскрывает.
+// ── Плашка шагов агента ─────────────────────────────────────
+/// Каждый вызов инструмента — отдельная строка с иконкой, путём, временем
+/// и результатом. Сверху сводка, тап раскрывает. Плашку не прячем:
+/// пользователь должен видеть, что агент реально сделал с файлами.
 struct AgentStepsView: View {
-    @EnvironmentObject private var store: AppStore
     let steps: [AgentStep]
+    /// шаги ещё добавляются — показываем «работаю»
+    var live = false
 
     @State private var open = false
 
-    private var collapsed: Bool { !(open || store.settings.expandSteps) }
+    private var collapsed: Bool { !open }
     private var hasError: Bool { steps.contains { $0.kind == .error } }
 
     var body: some View {
@@ -351,37 +354,30 @@ struct AgentStepsView: View {
                 Haptics.tap()
                 withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) { open.toggle() }
             } label: {
-                HStack(spacing: 8) {
-                    ZStack {
-                        Circle().fill(Theme.accent2.opacity(0.18)).frame(width: 22, height: 22)
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Theme.accent2)
-                    }
-                    VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 9) {
+                    leadingIcon
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(summary)
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(Theme.text)
                             .lineLimit(1)
                         Text(compact)
                             .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(Theme.textMute)
+                            .foregroundStyle(hasError ? Theme.amber : Theme.textMute)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
                     Spacer(minLength: 4)
-                    if hasError {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Theme.amber)
-                    }
+                    Text("\(steps.count)")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Theme.textMute)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(Theme.textMute)
                         .rotationEffect(.degrees(collapsed ? 0 : 180))
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -392,27 +388,56 @@ struct AgentStepsView: View {
                     ForEach(steps) { step in
                         row(step)
                     }
+                    if live {
+                        HStack(spacing: 6) {
+                            ProgressView().tint(Theme.accent2).scaleEffect(0.55)
+                            Text("работаю…")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Theme.textMute)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                    }
                 }
             }
         }
         .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Theme.bgSoft)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .strokeBorder(hasError ? Theme.amber.opacity(0.35) : Theme.strokeSoft, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(hasError ? Theme.amber.opacity(0.3) : Theme.strokeSoft, lineWidth: 1)
                 )
         )
     }
 
+    @ViewBuilder
+    private var leadingIcon: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Theme.accent2.opacity(0.16))
+                .frame(width: 24, height: 24)
+            if live {
+                ProgressView().tint(Theme.accent2).scaleEffect(0.5)
+            } else {
+                Image(systemName: hasError ? "exclamationmark.triangle.fill" : "wrench.and.screwdriver.fill")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(hasError ? Theme.amber : Theme.accent2)
+            }
+        }
+    }
+
     private func row(_ step: AgentStep) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: step.icon)
-                .font(.system(size: 10.5))
-                .foregroundStyle(color(for: step.kind))
-                .frame(width: 14)
-                .padding(.top, 1)
-            VStack(alignment: .leading, spacing: 1) {
+        HStack(alignment: .top, spacing: 9) {
+            ZStack {
+                Circle().fill(color(for: step.kind).opacity(0.14)).frame(width: 18, height: 18)
+                Image(systemName: step.icon)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(color(for: step.kind))
+            }
+            .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(step.target.isEmpty ? step.title : step.target)
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(Theme.text)
@@ -428,8 +453,8 @@ struct AgentStepsView: View {
                 .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(Theme.textMute.opacity(0.7))
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
     }
 
     private static let clock: DateFormatter = {
@@ -456,7 +481,9 @@ struct AgentStepsView: View {
     }
 
     private var summary: String {
-        counts.isEmpty ? "действия агента" : counts.joined(separator: " · ")
+        if live && steps.isEmpty { return "готовлю вызов" }
+        if live { return "работаю · " + (counts.isEmpty ? "шаг \(steps.count)" : counts.joined(separator: " · ")) }
+        return counts.isEmpty ? "действия агента" : counts.joined(separator: " · ")
     }
 
     private var compact: String {

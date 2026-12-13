@@ -97,6 +97,9 @@ struct ChatScreen: View {
             .onChange(of: store.messages.last?.text) { _, _ in
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
+            .onChange(of: store.messages.last?.steps.count ?? 0) { _, _ in
+                withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
         }
     }
 

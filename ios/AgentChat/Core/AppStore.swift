@@ -341,9 +341,13 @@ final class AppStore: ObservableObject {
 
     // ── Агент ────────────────────────────────────────────────
     /// Цикл: модель просит действие → выполняем → отдаём результат → снова.
-    /// Максимум 8 кругов. Все вызовы из одного ответа выполняются, даже если
-    /// модель написала их несколько — раньше часть терялась, и агент
-    /// «заканчивался» без итога.
+    /// Максимум 12 кругов, все вызовы из одного ответа выполняются.
+    ///
+    /// Главное, что здесь исправлено: агент больше не «заканчивается»
+    /// на первой же просьбе вызвать инструмент. Если модель вместо блока
+    /// ```tool написала нативный вызов функции (или JSON), мы его понимаем;
+    /// если блоки вообще не пришли — просим модель продолжить, а не
+    /// оставляем пользователя с оборванным текстом.
     private func runAgent(replyAt position: (Int, Int), prompt: String) async throws {
         guard let workspace = activeChat?.workspaceID else { throw APIError.badResponse }
         WorkspaceService.ensure(workspace)
@@ -358,52 +362,70 @@ final class AppStore: ObservableObject {
         var finalText = ""
         var madeChanges = false
         var lastError: String?
+        var nudges = 0
+        var executed = 0
 
-        for round in 0..<8 {
+        for round in 0..<12 {
             try Task.checkCancellation()
             agentActivity = round == 0 ? "думает" : "продолжает"
 
+            let answer: String
             do {
-                let answer = try await complete(systemExtra: systemExtra, extraTurns: transcript)
-                let parsed = AgentProtocol.parse(answer)
-
-                if !parsed.prose.isEmpty {
-                    finalText = parsed.prose
-                    self.patch(at: position) { $0.text = finalText }
-                }
-
-                guard !parsed.calls.isEmpty else {
-                    // модель закончила без действий — это нормальный финал
-                    break
-                }
-
-                // выполняем ВСЕ вызовы из ответа
-                for call in parsed.calls {
-                    try Task.checkCancellation()
-                    let step = runner.perform(call)
-                    if step.kind != .error { madeChanges = true }
-                    self.patch(at: position) { $0.steps.append(step) }
-                    agentActivity = "\(step.title) \(step.target)"
-
-                    transcript.append("ДЕЙСТВИЕ: \(call.tool) \(call.args["path"] ?? call.args["from"] ?? "")")
-                    transcript.append("РЕЗУЛЬТАТ: " + runner.feedback(call))
-                }
-
-                // обновляем картину проекта для следующего круга
-                systemExtra = AgentProtocol.systemPrompt(
-                    project: activeChat?.displayTitle ?? "проект",
-                    outline: WorkspaceService.outline(workspace),
-                    canRun: false
-                )
+                answer = try await complete(systemExtra: systemExtra, extraTurns: transcript)
             } catch let error as APIError {
                 if case .badResponse = error {
+                    if executed > 0 || !finalText.isEmpty { break }
                     lastError = "Модель ответила не тем, что ожидалось."
-                } else {
-                    // сеть/ключ — показываем как есть, без глотания
-                    throw error
+                    break
+                }
+                throw error
+            }
+
+            let parsed = AgentProtocol.parse(answer, workspace: workspace)
+
+            if !parsed.prose.isEmpty {
+                finalText = parsed.prose
+                self.patch(at: position) { $0.text = finalText }
+            }
+
+            if parsed.calls.isEmpty {
+                // Чистый текст без действий — нормальный финал.
+                // Но если модель обрезалась на полуслове, просим продолжить.
+                if finalText.isEmpty {
+                    nudges += 1
+                    transcript.append("СИСТЕМА: ответ пришёл пустым. Напиши, что ты сделал или собираешься сделать, обычным текстом.")
+                    if nudges > 2 { break }
+                    continue
+                }
+                if Self.looksTruncated(finalText) && nudges < 2 {
+                    nudges += 1
+                    transcript.append("СИСТЕМА: твой прошлый ответ оборвался на полуслове. Продолжи его и, если нужно, вызови инструмент.")
+                    continue
                 }
                 break
             }
+            nudges = 0
+
+            // выполняем ВСЕ вызовы из ответа
+            for call in parsed.calls {
+                try Task.checkCancellation()
+                let step = runner.perform(call)
+                executed += 1
+                if step.kind != .error { madeChanges = true }
+                self.patch(at: position) { $0.steps.append(step) }
+                agentActivity = "\(step.title) \(step.target)"
+
+                transcript.append("ДЕЙСТВИЕ: \(call.tool) \(call.args["path"] ?? call.args["from"] ?? "")")
+                let budget = call.tool == "read" ? Self.feedbackLimit : 600
+                transcript.append("РЕЗУЛЬТАТ: " + runner.feedback(call, limit: budget))
+            }
+
+            // обновляем картину проекта для следующего круга
+            systemExtra = AgentProtocol.systemPrompt(
+                project: activeChat?.displayTitle ?? "проект",
+                outline: WorkspaceService.outline(workspace),
+                canRun: false
+            )
         }
 
         // итог: пусто не оставляем никогда
@@ -420,6 +442,19 @@ final class AppStore: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Сколько символов результата одного чтения отдаём модели.
+    /// Раньше в один запрос уезжал весь файл целиком, и шлюз отвечал 400.
+    private static let feedbackLimit = 4_000
+
+    /// Похоже, что ответ оборвался на полуслове.
+    static func looksTruncated(_ text: String) -> Bool {
+        let tail = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard tail.count > 40 else { return false }
+        guard let last = tail.last else { return false }
+        let closers: Set<Character> = [".", "!", "?", ":", ")", "]", "}", ">", "`", "…", "\"", "'", "*"]
+        return !closers.contains(last)
     }
 
     /// Один запрос без стриминга: агенту нужен целый ответ, чтобы разобрать
@@ -445,7 +480,8 @@ final class AppStore: ObservableObject {
             model: settings.model,
             messages: turns,
             stream: false,
-            temperature: 0.4
+            temperature: 0.4,
+            max_tokens: 8_000
         )
         var request = try buildRequest(payload)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -765,6 +801,9 @@ struct OpenAIRequest: Encodable {
     let messages: [WireMessage]
     let stream: Bool
     let temperature: Double
+    /// Нужен агенту: ответ с файлом целиком в 1024 токена не влезает,
+    /// модель обрывается на полуслове. Шлюз поле понимает, лишним не будет.
+    var max_tokens: Int? = nil
 }
 
 // ── Ответы шлюза ─────────────────────────────────────────────

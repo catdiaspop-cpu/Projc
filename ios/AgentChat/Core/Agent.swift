@@ -75,47 +75,154 @@ enum AgentProtocol {
     /// write path="src/App.jsx"
     /// <содержимое файла>
     /// ```
-    static func parse(_ text: String) -> Parsed {
+    ///
+    /// Модели любят писать и по-своему: ` ``` tool `, ` ```tool:write `,
+    /// тройные обратные кавычки без закрывающих в конце ответа. Все эти
+    /// варианты понимаем — иначе агент «замолкал» посреди работы.
+    static func parse(_ text: String, workspace: String? = nil) -> Parsed {
         var prose = text
         var calls: [Call] = []
 
-        // вырезаем блоки ```tool … ```
-        while let start = prose.range(of: "```tool") {
-            guard let end = prose.range(of: "```", range: start.upperBound..<prose.endIndex) else { break }
+        while let start = toolFenceStart(in: prose) {
+            guard let end = prose.range(of: "```", range: start.upperBound..<prose.endIndex) else {
+                // Блок не закрыт: обычно значит, что ответ оборвался.
+                // Берём остаток как тело — так действие всё равно выполнится.
+                let block = String(prose[start.upperBound...])
+                if let call = parseBlock(block), isKnownTool(call.tool) {
+                    calls.append(call)
+                    prose.removeSubrange(start.lowerBound..<prose.endIndex)
+                }
+                break
+            }
             let block = String(prose[start.upperBound..<end.lowerBound])
-            if let call = parseBlock(block) { calls.append(call) }
+            if let call = parseBlock(block), isKnownTool(call.tool) {
+                calls.append(call)
+            }
             prose.removeSubrange(start.lowerBound..<end.upperBound)
         }
 
-        return Parsed(
-            prose: prose.trimmingCharacters(in: .whitespacesAndNewlines),
-            calls: calls
-        )
+        // Модель могла ответить нативным вызовом в JSON — тоже разбираем.
+        if calls.isEmpty, let json = jsonCalls(in: prose) {
+            calls = json.calls
+            prose = json.prose
+        }
+
+        var cleaned = prose.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Модель написала «сейчас вызову инструмент», но самого блока нет:
+        // считаем это вызовом по тексту, чтобы не обрывать диалог.
+        if calls.isEmpty, let call = guessedCall(in: cleaned, workspace: workspace) {
+            calls = [call]
+            cleaned = ""
+        } else if calls.isEmpty {
+            cleaned = stripDanglingFence(cleaned)
+        }
+
+        return Parsed(prose: cleaned, calls: calls)
     }
 
-    static func parseBlock(_ block: String) -> Call? {
-        let lines = block.split(separator: "\n", omittingEmptySubsequences: false)
-        guard let head = lines.first else { return nil }
-        let header = head.trimmingCharacters(in: .whitespaces)
-        guard !header.isEmpty else { return nil }
-
-        // первое слово — имя инструмента
-        let parts = header.split(separator: " ", maxSplits: 1).map(String.init)
-        let tool = parts[0].lowercased()
-        let rest = parts.count > 1 ? parts[1] : ""
-
-        var args = parseArgs(rest)
-        let body = lines.dropFirst().joined(separator: "\n")
-        if !body.isEmpty {
-            if tool == "write" { args["content"] = stripOuterFence(body) }
-            else if tool == "replace" {
-                // тело вида: FIND\n---\nREPLACE
-                let halves = body.components(separatedBy: "\n---\n")
-                args["find"] = halves.first ?? ""
-                args["replace"] = halves.count > 1 ? halves.dropFirst().joined(separator: "\n---\n") : ""
+    /// Начало блока инструмента в любом из ходовых написаний.
+    private static func toolFenceStart(in text: String) -> Range<String.Index>? {
+        var best: Range<String.Index>?
+        for marker in ["```tool", "``` tool", "```Tool", "```TOOL"] {
+            if let r = text.range(of: marker) {
+                if best == nil || r.lowerBound < best!.lowerBound { best = r }
             }
         }
-        return Call(tool: tool, args: args, raw: String(block))
+        return best
+    }
+
+    private static func stripDanglingFence(_ text: String) -> String {
+        var out = text
+        if let r = out.range(of: "```tool") { out = String(out[out.startIndex..<r.lowerBound]) }
+        if out.hasSuffix("```") { out.removeLast(3) }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static let knownTools: Set<String> = [
+        "read", "открыть", "write", "записать", "replace", "заменить",
+        "create", "создать", "mkdir", "delete", "удалить", "move", "переместить",
+        "list", "список", "ls", "run", "проверить", "note", "план",
+    ]
+
+    static func isKnownTool(_ tool: String) -> Bool { knownTools.contains(tool.lowercased()) }
+
+    // ── Нативные вызовы ───────────────────────────────────────
+    /// `{"tool":"write","path":"a.html","content":"…"}` или OpenAI-подобный
+    /// `{"name":"write","arguments":{…}}` — достаём как обычный Call.
+    private static func jsonCalls(in text: String) -> (prose: String, calls: [Call])? {
+        guard let start = text.firstIndex(of: "{"),
+              let end = text.lastIndex(of: "}"), start < end else { return nil }
+        var json = String(text[start...end])
+        // голые переводы строк внутри строк ломают парсер — экранируем
+        json = json.replacingOccurrences(of: "\n", with: "\\n")
+        guard let data = json.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) else { return nil }
+
+        var items: [[String: Any]] = []
+        if let dict = root as? [String: Any] {
+            if let arr = dict["tool_calls"] as? [[String: Any]] { items = arr }
+            else if let arr = dict["calls"] as? [[String: Any]] { items = arr }
+            else if dict["tool"] != nil || dict["name"] != nil { items = [dict] }
+            else if let function = dict["function"] as? [String: Any] { items = [function] }
+        } else if let arr = root as? [[String: Any]] {
+            items = arr
+        }
+        guard !items.isEmpty else { return nil }
+
+        var calls: [Call] = []
+        for item in items {
+            var dict = item
+            if let fn = item["function"] as? [String: Any] {
+                dict = fn
+                if let args = fn["arguments"] as? String,
+                   let d = args.data(using: .utf8),
+                   let parsed = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                    dict.merge(parsed) { _, new in new }
+                } else if let args = fn["arguments"] as? [String: Any] {
+                    dict.merge(args) { _, new in new }
+                }
+            }
+            let tool = (dict["tool"] as? String ?? dict["name"] as? String ?? "").lowercased()
+            guard isKnownTool(tool) else { continue }
+            var args: [String: String] = [:]
+            for (k, v) in dict where !["tool", "name", "arguments", "function"].contains(k) {
+                if let str = v as? String { args[k] = str }
+                else if let n = v as? NSNumber { args[k] = n.stringValue }
+            }
+            calls.append(Call(tool: tool, args: args, raw: json))
+        }
+        guard !calls.isEmpty else { return nil }
+
+        var prose = text
+        prose.removeSubrange(start...end)
+        return (prose.trimmingCharacters(in: .whitespacesAndNewlines), calls)
+    }
+
+    /// Последний шанс: модель написала «вызываю write для index.html» и
+    /// остановилась. Достаём имя инструмента и путь из текста.
+    private static func guessedCall(in text: String, workspace: String?) -> Call? {
+        guard !text.isEmpty else { return nil }
+        let lower = text.lowercased()
+        let verbs: [(String, [String])] = [
+            ("write", ["запишу", "записать", "создам файл", "запишу файл", "write"]),
+            ("replace", ["заменю", "поменяю", "исправлю", "replace"]),
+            ("read", ["прочитаю", "открою", "read"]),
+            ("list", ["посмотрю", "покажу список", "list"]),
+        ]
+        guard let verb = verbs.first(where: { pair in pair.1.contains(where: { lower.contains($0) }) })?.0 else {
+            return nil
+        }
+        // путь: что-то похожее на файл, желательно существующий
+        let tokens = text.split(whereSeparator: { " \n\t\"'`()[]{}<>«»,;".contains($0) }).map(String.init)
+        let candidates = tokens.filter { token in
+            token.contains(".") && !token.contains("://") && token.count < 80
+        }
+        let existing = workspace.map { ws in
+            candidates.filter { WorkspaceService.read(ws, path: $0) != nil }
+        } ?? []
+        guard let path = existing.first ?? candidates.first else { return nil }
+        if verb == "write" { return nil }  // содержимого нет — писать нечего
+        return Call(tool: verb, args: ["path": path], raw: text)
     }
 
     /// `path="src/a.js" content="..."` → словарь. Кавычки любые.
@@ -156,35 +263,50 @@ enum AgentProtocol {
     // ── Инструкция для модели ───────────────────────────────
     static func systemPrompt(project: String, outline: String, canRun: Bool) -> String {
         """
-        Ты — агент в приложении AgentChat. Ты работаешь с файлами проекта пользователя \
-        и правишь их прямо в приложении.
+        Ты — агент внутри приложения AgentChat и работаешь с файлами проекта \
+        пользователя прямо на его телефоне.
 
         Проект: \(project)
-        Сейчас внутри:
+        Файлы сейчас:
         \(outline)
 
-        Чтобы что-то сделать, пиши блок в таком виде:
+        ── Как вызывать инструменты ──
+        Один инструмент — один блок. Заголовок блока и есть вызов,
+        тело блока — содержимое файла:
 
         ```tool
-        список path="."
+        write path="index.html"
+        <!doctype html>
+        <html><body><h1>Привет</h1></body></html>
         ```
 
-        Доступные инструменты:
-        - `read path="src/App.jsx"` — прочитать файл
-        - `write path="src/App.jsx"` — записать файл, содержимое ниже блока
-        - `replace path="src/App.jsx"` — заменить фрагмент: сначала старый текст, потом строка ---, потом новый
-        - `create path="src"` — создать папку
-        - `delete path="old.js"` — удалить
-        - `move from="a.js" to="b.js"` — переместить
-        - `список path="."` — посмотреть содержимое папки
+        Несколько действий подряд — несколько блоков подряд в одном ответе.
+        Никаких объяснений внутри блока, только путь в заголовке и тело.
 
-        Правила:
-        1. Сначала посмотри файлы, потом правь. Не выдумывай имена файлов.
-        2. Пиши в блоки ` ```tool ` только то, что реально нужно: по одному действию за блок.
-        3. Весь текст файла — внутри блока, без лишних пояснений.
-        4. После действий коротко скажи пользователю, что сделано. Без воды.
-        5. Если просят «сделай сайт» — сделай минимальный рабочий проект: index.html + стили + скрипт. Он должен открыться в превью сразу.
-        \(canRun ? "6. Можешь проверить HTML-структуру через `run`." : "")
+        Инструменты:
+        - read path="index.html" — прочитать файл
+        - write path="index.html" — создать или перезаписать файл (тело — файл целиком)
+        - replace path="index.html" — заменить фрагмент: старый текст, строка ---, новый текст
+        - create path="assets" — создать папку
+        - delete path="old.js" — удалить
+        - move from="a.js" to="b.js" — переместить
+        - list path="." — что лежит в папке
+        - run — проверить, что превью открывается
+
+        ── Правила ──
+        1. Действуй сразу. Если нужно посмотреть файлы — вызови `list` или `read`
+           в этом же ответе, не спрашивай разрешения и не заканчивай ответ фразой
+           «сейчас вызову инструмент».
+        2. После каждого вызова ты получишь его результат и продолжишь работу.
+           Поэтому доводи дело до конца: вызови инструменты, потом скажи итог.
+        3. Пиши файлы целиком через write, если правок больше двух. Для мелкой
+           правки — replace.
+        4. Не выдумывай имена файлов: сначала list/read, потом правь.
+        5. Итог — одно-два предложения по-русски: что сделано. Без воды и
+           без пересказа кода.
+        6. Если просят сайт — сделай минимальный рабочий проект: index.html
+           (+ стили и скрипт при необходимости), чтобы превью открылось сразу.
+        \(canRun ? "7. Можешь проверить превью через `run`." : "")
         """
     }
 }
@@ -270,16 +392,25 @@ struct AgentRunner {
     }
 
     /// Результат вызова в том виде, в каком его увидит модель.
-    func feedback(_ call: AgentProtocol.Call) -> String {
+    /// `limit` — сколько символов отдаём: длинный файл целиком в запросе
+    /// раздувает контекст и шлюз отвечает 400.
+    func feedback(_ call: AgentProtocol.Call, limit: Int = 4_000) -> String {
         switch call.tool {
         case "read", "открыть":
             guard let path = call.args["path"] else { return "ОШИБКА: не указан path" }
-            return WorkspaceService.read(workspaceID, path: path) ?? "ОШИБКА: файл \(path) не найден"
+            guard let text = WorkspaceService.read(workspaceID, path: path) else {
+                return "ОШИБКА: файл \(path) не найден"
+            }
+            if text.count > limit {
+                return String(text.prefix(limit)) + "\n… (файл длиннее, показано \(limit) символов из \(text.count))"
+            }
+            return text
         case "list", "список", "ls":
             let path = call.args["path"] ?? ""
             let items = WorkspaceService.list(workspaceID, path: path)
             if items.isEmpty { return "(пусто)" }
-            return items.map { $0.isDirectory ? $0.name + "/" : "\($0.name) (\($0.size) B)" }.joined(separator: "\n")
+            let lines = items.prefix(120).map { $0.isDirectory ? $0.name + "/" : "\($0.name) (\($0.size) B)" }
+            return lines.joined(separator: "\n")
         case "write", "записать", "replace", "заменить", "create", "создать", "delete", "удалить", "move", "переместить":
             let step = perform(call)
             return step.kind == .error ? "ОШИБКА: " + step.result : "ГОТОВО: " + step.result
