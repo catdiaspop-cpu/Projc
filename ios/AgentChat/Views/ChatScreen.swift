@@ -258,11 +258,12 @@ struct TopBar: View {
     var body: some View {
         HStack(spacing: 9) {
             Button(action: onChats) {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 17, weight: .semibold))
+                Image(systemName: Icons.chats)
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Theme.textDim)
-                    .frame(width: 38, height: 38)
-                    .background(Circle().fill(Theme.panel.opacity(0.7)))
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(Theme.panel))
+                    .overlay(Circle().strokeBorder(Theme.strokeSoft, lineWidth: 1))
             }
 
             Spacer(minLength: 0)
@@ -286,10 +287,10 @@ struct TopBar: View {
                     }
                 }
                 .padding(.horizontal, 12)
-                .frame(height: 38)
+                .frame(height: 36)
                 .background(
-                    Capsule().fill(Theme.panel.opacity(0.85))
-                        .overlay(Capsule().strokeBorder(Theme.stroke, lineWidth: 1))
+                    Capsule().fill(Theme.panel)
+                        .overlay(Capsule().strokeBorder(Theme.strokeSoft, lineWidth: 1))
                 )
                 .overlay(alignment: .bottom) {
                     if store.tokensIn + store.tokensOut > 0 {
@@ -305,22 +306,24 @@ struct TopBar: View {
 
             if isAgent {
                 Button(action: onProject) {
-                    Image(systemName: "folder.fill")
-                        .font(.system(size: 14, weight: .semibold))
+                    Image(systemName: Icons.folder)
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Theme.accent)
-                        .frame(width: 38, height: 38)
-                        .background(Circle().fill(Theme.panel.opacity(0.7)))
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(Theme.panel))
+                        .overlay(Circle().strokeBorder(Theme.strokeSoft, lineWidth: 1))
                 }
             } else {
                 Button {
                     Haptics.tap()
                     store.setMode(.agent)
                 } label: {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 14, weight: .semibold))
+                    Image(systemName: Icons.agent)
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Theme.accent2)
-                        .frame(width: 38, height: 38)
-                        .background(Circle().fill(Theme.panel.opacity(0.7)))
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(Theme.panel))
+                        .overlay(Circle().strokeBorder(Theme.strokeSoft, lineWidth: 1))
                 }
             }
 
@@ -329,10 +332,11 @@ struct TopBar: View {
                 _ = store.newChat(mode: isAgent ? .agent : .chat)
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Theme.textDim)
-                    .frame(width: 38, height: 38)
-                    .background(Circle().fill(Theme.panel.opacity(0.7)))
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(Theme.panel))
+                    .overlay(Circle().strokeBorder(Theme.strokeSoft, lineWidth: 1))
             }
         }
         .padding(.horizontal, 14)
@@ -482,12 +486,11 @@ struct Composer: View {
                     Haptics.tap()
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { showSources.toggle() }
                 } label: {
-                    Image(systemName: showSources ? "xmark" : "plus")
-                        .font(.system(size: 15, weight: .semibold))
+                    Image(systemName: showSources ? Icons.close : "plus")
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Theme.textDim)
                         .frame(width: 34, height: 34)
-                        .background(Circle().fill(Theme.panel))
-                        .overlay(Circle().strokeBorder(Theme.stroke, lineWidth: 1))
+                        .background(Circle().fill(Theme.panelHigh))
                         .rotationEffect(.degrees(showSources ? 90 : 0))
                 }
                 .buttonStyle(.plain)
@@ -510,10 +513,10 @@ struct Composer: View {
                 if store.isStreaming {
                     Button(action: onStop) {
                         Image(systemName: "stop.fill")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(Theme.text)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Theme.rose)
                             .frame(width: 36, height: 36)
-                            .background(Circle().fill(Theme.panelHigh))
+                            .background(Circle().fill(Theme.rose.opacity(0.14)))
                     }
                     .buttonStyle(.plain)
                     .transition(.scale.combined(with: .opacity))
@@ -522,14 +525,13 @@ struct Composer: View {
                         onSend(draft)
                     } label: {
                         Image(systemName: "arrow.up")
-                            .font(.system(size: 15, weight: .bold))
+                            .font(.system(size: 14, weight: .bold))
                             .foregroundStyle(.white)
                             .frame(width: 36, height: 36)
                             .background(
-                                Circle().fill(Theme.accentGradient)
-                                    .opacity(canSend ? 1 : 0.3)
+                                Circle().fill(Theme.accent)
+                                    .opacity(canSend ? 1 : 0.25)
                             )
-                            .shadow(color: Theme.accent.opacity(canSend ? 0.45 : 0), radius: 12, y: 4)
                     }
                     .buttonStyle(.plain)
                     .disabled(!canSend)
@@ -540,16 +542,12 @@ struct Composer: View {
             .padding(.trailing, 5)
             .padding(.vertical, 5)
             .background(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Theme.panel)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .fill(Theme.panel.opacity(0.75))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
                             .strokeBorder(
-                                focused.wrappedValue ? Theme.accent.opacity(0.5) : Theme.stroke,
+                                focused.wrappedValue ? Theme.accent.opacity(0.45) : Theme.strokeSoft,
                                 lineWidth: 1
                             )
                     )

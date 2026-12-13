@@ -8,30 +8,32 @@ import SwiftUI
 enum Theme {
 
     // ── Цвета ────────────────────────────────────────────────
-    static let bg        = Color(hex: 0x06080C)
-    static let bgSoft    = Color(hex: 0x0B0F16)
-    static let panel     = Color(hex: 0x111823)
-    static let panelHigh = Color(hex: 0x17202E)
-    static let stroke    = Color(hex: 0x1E2937)
-    static let strokeSoft = Color(hex: 0x16202C)
+    // Матовый графит: чуть светлее и теплее чёрного, без «стеклянного» блеска.
+    static let bg        = Color(hex: 0x0C0E12)
+    static let bgSoft    = Color(hex: 0x121519)
+    static let panel     = Color(hex: 0x171B21)
+    static let panelHigh = Color(hex: 0x1E232B)
+    static let stroke    = Color(hex: 0x272D36)
+    static let strokeSoft = Color(hex: 0x1D222A)
 
-    static let text      = Color(hex: 0xE9EFF7)
-    static let textDim   = Color(hex: 0x93A1B3)
-    static let textMute  = Color(hex: 0x5F6B7C)
+    static let text      = Color(hex: 0xEDF0F4)
+    static let textDim   = Color(hex: 0x9BA5B4)
+    static let textMute  = Color(hex: 0x6B7480)
 
-    static let accent    = Color(hex: 0x6E8BFF)
-    static let accent2   = Color(hex: 0xA855F7)
-    static let mint      = Color(hex: 0x4ADE80)
-    static let amber     = Color(hex: 0xFBBF24)
-    static let rose      = Color(hex: 0xFB7185)
+    static let accent    = Color(hex: 0x7C8CF8)
+    static let accent2   = Color(hex: 0xB07CF5)
+    static let mint      = Color(hex: 0x5AD392)
+    static let amber     = Color(hex: 0xE8B44A)
+    static let rose      = Color(hex: 0xF0737F)
 
     static let accentGradient = LinearGradient(
         colors: [Color(hex: 0x5B8CFF), Color(hex: 0xA855F7)],
         startPoint: .topLeading, endPoint: .bottomTrailing
     )
 
+    /// Пузырь пользователя: плотный, но без «неона».
     static let userBubble = LinearGradient(
-        colors: [Color(hex: 0x3E66D6), Color(hex: 0x7A4BE0)],
+        colors: [Color(hex: 0x3B4B8F), Color(hex: 0x4E3D82)],
         startPoint: .topLeading, endPoint: .bottomTrailing
     )
 
@@ -64,6 +66,32 @@ enum Theme {
     }
 }
 
+
+// ── Иконки интерфейса ────────────────────────────────────────
+/// Один источник имён SF Symbols: чтобы кнопки выглядели единообразно
+/// и не расползались по экранам случайными значками.
+enum Icons {
+    static let chats      = "square.stack.3d.up"
+    static let newChat    = "square.and.pencil"
+    static let agent      = "sparkles"
+    static let folder     = "folder.fill"
+    static let preview    = "play.rectangle.fill"
+    static let settings   = "slider.horizontal.3"
+    static let model      = "cpu"
+    static let attach     = "paperclip"
+    static let camera     = "photo.on.rectangle.angled"
+    static let send       = "arrow.up.circle.fill"
+    static let stop       = "stop.circle.fill"
+    static let copy       = "doc.on.doc"
+    static let retry      = "arrow.clockwise"
+    static let tokens     = "chart.bar.fill"
+    static let error      = "exclamationmark.triangle.fill"
+    static let ok         = "checkmark.circle.fill"
+    static let close      = "xmark"
+    static let back       = "chevron.left"
+    static let more       = "ellipsis"
+}
+
 // ── Хекс → Color ─────────────────────────────────────────────
 extension Color {
     init(hex: UInt32, opacity: Double = 1) {
@@ -86,15 +114,22 @@ struct GlassCard<Content: View>: View {
         content
             .background(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(.ultraThinMaterial)
+                    .fill(Theme.panel)
                     .overlay(
+                        // тонкий верхний блик: матовая поверхность, а не стекло
                         RoundedRectangle(cornerRadius: radius, style: .continuous)
-                            .fill(Theme.panel.opacity(0.55))
+                            .fill(
+                                LinearGradient(
+                                    colors: [.white.opacity(0.04), .clear],
+                                    startPoint: .top, endPoint: .center
+                                )
+                            )
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: radius, style: .continuous)
-                            .strokeBorder(Theme.stroke.opacity(0.9), lineWidth: Theme.S.hair)
+                            .strokeBorder(Theme.stroke, lineWidth: Theme.S.hair)
                     )
+                    .shadow(color: .black.opacity(0.35), radius: 16, y: 6)
             )
     }
 }
@@ -110,16 +145,15 @@ struct PrimaryButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity)
             .frame(height: 52)
             .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Theme.accentGradient)
-                    .opacity(enabled ? 1 : 0.35)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Theme.accent)
+                    .opacity(enabled ? 1 : 0.3)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(.white.opacity(0.12), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(.white.opacity(0.14), lineWidth: 1)
             )
-            .shadow(color: Theme.accent.opacity(enabled ? 0.35 : 0), radius: 18, y: 8)
-            .scaleEffect(configuration.isPressed ? 0.975 : 1)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
@@ -133,14 +167,15 @@ struct GhostButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity)
             .frame(height: 46)
             .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .fill(Theme.panel)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
                             .strokeBorder(Theme.stroke, lineWidth: 1)
                     )
             )
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .opacity(configuration.isPressed ? 0.75 : 1)
+            .scaleEffect(configuration.isPressed ? 0.99 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
@@ -155,10 +190,10 @@ struct FieldStyle: ViewModifier {
             .frame(height: 50)
             .background(
                 RoundedRectangle(cornerRadius: Theme.R.field, style: .continuous)
-                    .fill(Color(hex: 0x0A0E15))
+                    .fill(Theme.bgSoft)
                     .overlay(
                         RoundedRectangle(cornerRadius: Theme.R.field, style: .continuous)
-                            .strokeBorder(Theme.stroke, lineWidth: 1)
+                            .strokeBorder(Theme.strokeSoft, lineWidth: 1)
                     )
             )
     }

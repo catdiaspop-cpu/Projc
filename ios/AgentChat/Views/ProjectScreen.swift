@@ -92,7 +92,7 @@ struct ProjectScreen: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 7)
                         .background(
-                            Capsule().fill(tab == item ? Theme.accent.opacity(0.9) : Theme.panel)
+                            Capsule().fill(tab == item ? Theme.accent : Theme.panel)
                         )
                 }
                 .buttonStyle(.plain)

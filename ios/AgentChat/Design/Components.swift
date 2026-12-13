@@ -193,7 +193,7 @@ struct MessageBubble: View {
                             RoundedRectangle(cornerRadius: Theme.R.bubble, style: .continuous)
                                 .fill(Theme.userBubble)
                         )
-                        .shadow(color: Theme.accent.opacity(0.25), radius: 14, y: 6)
+                        .shadow(color: .black.opacity(0.3), radius: 12, y: 5)
                 } else {
                     if message.isEmpty && streaming {
                         TypingDots()
@@ -206,16 +206,46 @@ struct MessageBubble: View {
                             if !message.isEmpty {
                                 RichText(text: message.text, isError: message.isError)
                             }
+                            if message.isError && (AppStore.looksLikeModelIssue(message.text) || isLast) {
+                                HStack(spacing: 8) {
+                                    if AppStore.looksLikeModelIssue(message.text) {
+                                        Button {
+                                            store.switchToNextModel()
+                                            onRegenerate()
+                                        } label: {
+                                            Label("Другая модель", systemImage: "arrow.triangle.swap")
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 8)
+                                                .background(Capsule().fill(Theme.accent))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    Button {
+                                        onRegenerate()
+                                    } label: {
+                                        Label("Заново", systemImage: "arrow.clockwise")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(Theme.textDim)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 8)
+                                            .background(Capsule().fill(Theme.panelHigh))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.top, 2)
+                            }
                         }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 12)
                             .background(
                                 RoundedRectangle(cornerRadius: Theme.R.bubble, style: .continuous)
-                                    .fill(Theme.panel.opacity(0.92))
+                                    .fill(Theme.panel)
                                     .overlay(
                                         RoundedRectangle(cornerRadius: Theme.R.bubble, style: .continuous)
                                             .strokeBorder(
-                                                message.isError ? Theme.rose.opacity(0.35) : Theme.strokeSoft,
+                                                message.isError ? Theme.rose.opacity(0.28) : Theme.strokeSoft,
                                                 lineWidth: 1
                                             )
                                     )

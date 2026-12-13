@@ -583,6 +583,7 @@ final class AppStore: ObservableObject {
             case .badURL:
                 return "Адрес API выглядит некорректно.\n\nПроверь Base URL — например `https://agentrouter.org/v1`."
             case .status(let code, let detail):
+                if let human = Self.humanGatewayError(code: code, raw: detail) { return human }
                 let tail = (detail?.isEmpty == false) ? "\n\nОтвет шлюза: \(detail!)" : ""
                 switch code {
                 case 401: return "401 — ключ не подошёл или закончился.\n\nПроверь ключ в настройках: он должен быть активен и с доступом к выбранной модели." + tail
@@ -607,6 +608,54 @@ final class AppStore: ObservableObject {
             }
         }
         return error.localizedDescription
+    }
+
+    /// Шлюз присылает структурированный отказ: {"status":400,"title":…,"detail":…}.
+    /// Раньше показывали сырой JSON — теперь переводим в понятную фразу.
+    static func humanGatewayError(code: Int, raw: String?) -> String? {
+        guard let raw, !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+
+        let detail = (json["detail"] as? String) ?? (json["message"] as? String) ?? ""
+        let title = (json["title"] as? String) ?? ""
+
+        if detail.localizedCaseInsensitiveContains("DEGRADED")
+            || detail.localizedCaseInsensitiveContains("cannot be invoked") {
+            return """
+            Модель временно недоступна на стороне шлюза.
+
+            Это не ошибка приложения: у функции, которая обслуживает эту модель, статус DEGRADED — она не работает прямо сейчас. Обычно проходит за несколько минут.
+
+            Что можно сделать:
+            · нажать «Ответить заново» через пару минут;
+            · сменить модель в шапке — доступность у моделей разная.
+
+            Ответ шлюза: \(detail)
+            """
+        }
+
+        if code == 400, !detail.isEmpty {
+            return "Шлюз отклонил запрос: \(title.isEmpty ? "400" : title).\n\n\(detail)"
+        }
+        return nil
+    }
+
+    /// Похоже ли, что дело в модели, а не в ключе и сети.
+    static func looksLikeModelIssue(_ text: String) -> Bool {
+        let t = text.lowercased()
+        return t.contains("degraded") || t.contains("cannot be invoked")
+            || t.contains("503") || t.contains("недоступна на стороне")
+    }
+
+    /// Следующая модель из списка — на случай, когда текущая не обслуживается.
+    func switchToNextModel() {
+        let all = models.isEmpty ? KnownModels.fallback : models
+        guard let index = all.firstIndex(of: settings.model), all.count > 1 else { return }
+        var updated = settings
+        updated.model = all[(index + 1) % all.count]
+        settings = updated
+        Haptics.tap()
     }
 
     // ── Сохранение ───────────────────────────────────────────
