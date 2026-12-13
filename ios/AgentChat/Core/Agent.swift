@@ -273,7 +273,6 @@ struct ToolSpec: Encodable {
         var properties: [String: Function.Parameters.Detail] = [:]
         for parameter in parameters {
             properties[parameter.name] = Function.Parameters.Detail(
-                type: "string",
                 description: parameter.description
             )
         }

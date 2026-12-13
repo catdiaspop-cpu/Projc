@@ -870,8 +870,8 @@ struct WireMessage: Encodable {
     }
 
     /// Служебные поля для tool-calling. В обычных сообщениях null и не мешают.
-    var tool_calls: [ToolCallPayload]?
-    var tool_call_id: String?
+    var tool_calls: [ToolCallPayload]? = nil
+    var tool_call_id: String? = nil
 
     struct ToolCallPayload: Encodable {
         let id: String
