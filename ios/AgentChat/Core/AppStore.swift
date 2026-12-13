@@ -25,6 +25,9 @@ final class AppStore: ObservableObject {
     @Published var streamingSeconds = 0
     /// Что агент делает прямо сейчас — показываем в шапке чата.
     @Published var agentActivity: String?
+    /// Приблизительный расход токенов за сессию: запросы и ответы.
+    @Published var tokensIn = 0
+    @Published var tokensOut = 0
 
     // ── Служебное ────────────────────────────────────────────
     private var streamTask: Task<Void, Never>?
@@ -302,6 +305,10 @@ final class AppStore: ObservableObject {
             temperature: 0.7
         )
         let request = try buildRequest(payload)
+        tokensIn += Self.approxTokens(payload.messages.map { message in
+            if case .plain(let t) = message.content { return t }
+            return ""
+        }.joined(separator: " "))
 
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError.badResponse }
@@ -323,6 +330,7 @@ final class AppStore: ObservableObject {
             }
         }
 
+        tokensOut += Self.approxTokens(collected)
         if collected.isEmpty {
             self.patch(at: position) { msg in
                 msg.text = "Модель вернула пустой ответ."
@@ -333,7 +341,9 @@ final class AppStore: ObservableObject {
 
     // ── Агент ────────────────────────────────────────────────
     /// Цикл: модель просит действие → выполняем → отдаём результат → снова.
-    /// Максимум 8 кругов, чтобы не зациклиться навсегда.
+    /// Максимум 8 кругов. Все вызовы из одного ответа выполняются, даже если
+    /// модель написала их несколько — раньше часть терялась, и агент
+    /// «заканчивался» без итога.
     private func runAgent(replyAt position: (Int, Int), prompt: String) async throws {
         guard let workspace = activeChat?.workspaceID else { throw APIError.badResponse }
         WorkspaceService.ensure(workspace)
@@ -346,46 +356,68 @@ final class AppStore: ObservableObject {
         )
         var transcript: [String] = []
         var finalText = ""
+        var madeChanges = false
+        var lastError: String?
 
         for round in 0..<8 {
             try Task.checkCancellation()
-            agentActivity = round == 0 ? "думает" : "правит файлы"
+            agentActivity = round == 0 ? "думает" : "продолжает"
 
-            let answer = try await complete(
-                systemExtra: systemExtra,
-                extraTurns: transcript
-            )
+            do {
+                let answer = try await complete(systemExtra: systemExtra, extraTurns: transcript)
+                let parsed = AgentProtocol.parse(answer)
 
-            let parsed = AgentProtocol.parse(answer)
-            if !parsed.prose.isEmpty {
-                finalText = parsed.prose
-                self.patch(at: position) { $0.text = finalText }
-            }
+                if !parsed.prose.isEmpty {
+                    finalText = parsed.prose
+                    self.patch(at: position) { $0.text = finalText }
+                }
 
-            guard !parsed.calls.isEmpty else { break }
+                guard !parsed.calls.isEmpty else {
+                    // модель закончила без действий — это нормальный финал
+                    break
+                }
 
-            for call in parsed.calls {
-                try Task.checkCancellation()
-                let step = runner.perform(call)
-                self.patch(at: position) { $0.steps.append(step) }
-                agentActivity = "\(step.title) \(step.target)"
-                transcript.append("ДЕЙСТВИЕ: \(call.tool) \(call.args["path"] ?? call.args["from"] ?? "")")
-                transcript.append("РЕЗУЛЬТАТ: " + runner.feedback(call))
+                // выполняем ВСЕ вызовы из ответа
+                for call in parsed.calls {
+                    try Task.checkCancellation()
+                    let step = runner.perform(call)
+                    if step.kind != .error { madeChanges = true }
+                    self.patch(at: position) { $0.steps.append(step) }
+                    agentActivity = "\(step.title) \(step.target)"
 
-                // файлы изменились — обновляем картину для модели
+                    transcript.append("ДЕЙСТВИЕ: \(call.tool) \(call.args["path"] ?? call.args["from"] ?? "")")
+                    transcript.append("РЕЗУЛЬТАТ: " + runner.feedback(call))
+                }
+
+                // обновляем картину проекта для следующего круга
                 systemExtra = AgentProtocol.systemPrompt(
                     project: activeChat?.displayTitle ?? "проект",
                     outline: WorkspaceService.outline(workspace),
                     canRun: false
                 )
+            } catch let error as APIError {
+                if case .badResponse = error {
+                    lastError = "Модель ответила не тем, что ожидалось."
+                } else {
+                    // сеть/ключ — показываем как есть, без глотания
+                    throw error
+                }
+                break
             }
-            agentActivity = "продолжает"
         }
 
+        // итог: пусто не оставляем никогда
+        let steps = self.messages.last?.steps.count ?? 0
         if finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let steps = self.messages.last?.steps.count ?? 0
-            self.patch(at: position) {
-                $0.text = steps > 0 ? "Готово: изменения внесены в проект." : "Модель не вернула ответ."
+            self.patch(at: position) { msg in
+                if steps > 0 {
+                    msg.text = madeChanges
+                        ? "Готово: в проекте \(steps) действий. Открой папку в шапке, чтобы посмотреть файлы."
+                        : "Посмотрел проект: \(steps) действий без изменений."
+                } else {
+                    msg.text = lastError ?? "Модель не вернула ни текста, ни действий. Попробуй переформулировать запрос."
+                    msg.isError = lastError != nil
+                }
             }
         }
     }
@@ -404,6 +436,11 @@ final class AppStore: ObservableObject {
             turns.append(.text(role: "user", content: extraTurns.joined(separator: "\n")))
         }
 
+        tokensIn += Self.approxTokens(turns.map { message in
+            if case .plain(let t) = message.content { return t }
+            return "[вложение]"
+        }.joined(separator: " "))
+
         let payload = OpenAIRequest(
             model: settings.model,
             messages: turns,
@@ -418,11 +455,49 @@ final class AppStore: ObservableObject {
         guard (200..<300).contains(http.statusCode) else {
             throw APIError.status(http.statusCode, String(data: data, encoding: .utf8))
         }
-        guard let decoded = try? JSONDecoder().decode(CompletionResponse.self, from: data),
-              let content = decoded.choices.first?.message.content, !content.isEmpty else {
-            throw APIError.badResponse
+
+        // Шлюзы ведут себя по-разному: один вернёт JSON, другой — поток SSE
+        // даже на stream:false, третий просто текст. Раньше мы понимали
+        // только первый вариант и падали с «неожиданный ответ шлюза».
+        let text = String(decoding: data, as: UTF8.self)
+        if let content = Self.extractContent(from: text), !content.isEmpty {
+            tokensOut += Self.approxTokens(content)
+            return content
         }
-        return content
+        throw APIError.badResponse
+    }
+
+    /// Достаём текст ответа из любого из трёх форматов.
+    static func extractContent(from raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // 1. обычный JSON
+        if trimmed.hasPrefix("{"),
+           let data = trimmed.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(CompletionResponse.self, from: data) {
+            return decoded.choices.first?.message.content
+        }
+
+        // 2. поток SSE: собираем все delta.content
+        if trimmed.contains("data:") {
+            var out = ""
+            for line in trimmed.split(separator: "\n") {
+                let s = line.trimmingCharacters(in: .whitespaces)
+                guard s.hasPrefix("data:") else { continue }
+                let chunk = s.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                if chunk.isEmpty || chunk == "[DONE]" { continue }
+                guard let d = chunk.data(using: .utf8),
+                      let delta = try? JSONDecoder().decode(StreamChunk.self, from: d),
+                      let piece = delta.choices.first?.delta.content else { continue }
+                out += piece
+            }
+            return out.isEmpty ? nil : out
+        }
+
+        // 3. голый текст (некоторые прокси так отвечают)
+        if !trimmed.hasPrefix("{") && !trimmed.hasPrefix("[") { return trimmed }
+        return nil
     }
 
     // ── Транспорт ────────────────────────────────────────────
@@ -445,6 +520,15 @@ final class AppStore: ObservableObject {
             }
         }
         return out
+    }
+
+    /// Грубая, но устойчивая оценка: ~4 символа на токен для латиницы,
+    /// для кириллицы ближе к 2.5. Точный расход шлюз не всегда отдаёт.
+    static func approxTokens(_ text: String) -> Int {
+        guard !text.isEmpty else { return 0 }
+        let cyrillic = text.unicodeScalars.filter { $0.value >= 0x0400 && $0.value <= 0x04FF }.count
+        let other = text.count - cyrillic
+        return Int(Double(other) / 4.0 + Double(cyrillic) / 2.5)
     }
 
     private func buildRequest(_ payload: OpenAIRequest) throws -> URLRequest {

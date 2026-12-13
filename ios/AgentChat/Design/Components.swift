@@ -227,39 +227,36 @@ struct MessageBubble: View {
                    alignment: message.role == .user ? .trailing : .leading)
 
             if message.role == .assistant && !message.isEmpty && !streaming {
-                HStack(spacing: 14) {
-                    Button(action: onCopy) {
-                        Label(copied ? "скопировано" : "копировать",
-                              systemImage: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 12))
-                            .foregroundStyle(copied ? Theme.mint : Theme.textMute)
-                    }
-                    .buttonStyle(.plain)
-                    if isLast && !message.isError {
-                        Button(action: onRegenerate) {
-                            Label("ещё раз", systemImage: "arrow.clockwise")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.textMute)
-                        }
-                        .buttonStyle(.plain)
+                // намеренно без подписей «копировать», «ещё раз» и имени модели:
+                // они засоряли ленту. Действия — долгим нажатием на пузырь.
+                HStack(spacing: 8) {
+                    if store.settings.showTimestamps {
+                        Text(Self.time.string(from: message.createdAt))
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(Theme.textMute)
                     }
                     if !message.steps.isEmpty {
-                        Text("\(message.steps.count) шаг(ов)")
-                            .font(.system(size: 11))
+                        Label("\(message.steps.count)", systemImage: "checklist")
+                            .font(.system(size: 10.5))
                             .foregroundStyle(Theme.textMute)
                     }
                     if message.isDemo {
-                        Text("демо · без сети")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.textMute)
-                    } else if let model = message.model {
-                        Text(model)
-                            .font(.system(size: 11, design: .monospaced))
+                        Text("демо")
+                            .font(.system(size: 10.5))
                             .foregroundStyle(Theme.textMute)
                     }
                 }
                 .padding(.leading, 6)
-                .transition(.opacity)
+            }
+        }
+        .contextMenu {
+            Button {
+                onCopy()
+            } label: { Label(copied ? "Скопировано" : "Копировать", systemImage: "doc.on.doc") }
+            if isLast && !message.isError {
+                Button {
+                    onRegenerate()
+                } label: { Label("Ответить заново", systemImage: "arrow.clockwise") }
             }
         }
         .frame(maxWidth: .infinity, alignment: message.role == .user ? .trailing : .leading)
@@ -307,62 +304,143 @@ struct StatusDot: View {
 }
 
 // ── Шаги агента ─────────────────────────────────────────────
-/// Компактная лента действий: видно, что агент открыл, создал и поправил.
+/// Плашка действий: каждый вызов инструмента виден отдельной строкой,
+/// с иконкой, путём и результатом. Сверху — сводка, тап раскрывает.
 struct AgentStepsView: View {
     @EnvironmentObject private var store: AppStore
     let steps: [AgentStep]
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Theme.accent2)
-                Text("что сделал агент")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Theme.textMute)
-            }
+    @State private var open = false
 
-            if store.settings.expandSteps {
-                ForEach(steps) { step in
-                    HStack(alignment: .top, spacing: 7) {
-                        Image(systemName: step.icon)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(color(for: step.kind))
-                            .frame(width: 14)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(step.target.isEmpty ? step.title : step.target)
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(Theme.text)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Text("\(step.title) · \(step.result)")
-                                .font(.system(size: 10))
-                                .foregroundStyle(Theme.textMute)
-                                .lineLimit(1)
-                        }
+    private var collapsed: Bool { !(open || store.settings.expandSteps) }
+    private var hasError: Bool { steps.contains { $0.kind == .error } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                Haptics.tap()
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) { open.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    ZStack {
+                        Circle().fill(Theme.accent2.opacity(0.18)).frame(width: 22, height: 22)
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.accent2)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(summary)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                        Text(compact)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(Theme.textMute)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 4)
+                    if hasError {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.amber)
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(Theme.textMute)
+                        .rotationEffect(.degrees(collapsed ? 0 : 180))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if !collapsed {
+                VStack(spacing: 0) {
+                    Divider().overlay(Theme.strokeSoft)
+                    ForEach(steps) { step in
+                        row(step)
                     }
                 }
             }
         }
-        .padding(9)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .fill(Theme.bgSoft)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Theme.strokeSoft, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(hasError ? Theme.amber.opacity(0.35) : Theme.strokeSoft, lineWidth: 1)
                 )
         )
     }
 
+    private func row(_ step: AgentStep) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: step.icon)
+                .font(.system(size: 10.5))
+                .foregroundStyle(color(for: step.kind))
+                .frame(width: 14)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(step.target.isEmpty ? step.title : step.target)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("\(step.title) · \(step.result)")
+                    .font(.system(size: 10))
+                    .foregroundStyle(step.kind == .error ? Theme.rose : Theme.textMute)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 0)
+            Text(Self.clock.string(from: step.createdAt))
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(Theme.textMute.opacity(0.7))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+    }
+
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
+    private var counts: [String] {
+        let kinds: [AgentStep.Kind] = [.write, .edit, .create, .read, .delete, .list]
+        return kinds.compactMap { kind in
+            let n = steps.filter { $0.kind == kind }.count
+            guard n > 0 else { return nil }
+            switch kind {
+            case .write: return "создано \(n)"
+            case .edit: return "правок \(n)"
+            case .create: return "папок \(n)"
+            case .read: return "прочитано \(n)"
+            case .delete: return "удалено \(n)"
+            case .list: return "просмотров \(n)"
+            default: return nil
+            }
+        }
+    }
+
+    private var summary: String {
+        counts.isEmpty ? "действия агента" : counts.joined(separator: " · ")
+    }
+
+    private var compact: String {
+        if let error = steps.first(where: { $0.kind == .error }) {
+            return "ошибка: \(error.result)"
+        }
+        return steps.last.map { "\($0.title) \($0.target)" } ?? ""
+    }
+
     private func color(for kind: AgentStep.Kind) -> Color {
         switch kind {
-        case .error: return Theme.rose
+        case .error, .delete: return Theme.rose
         case .write, .create: return Theme.mint
         case .edit: return Theme.accent
-        case .delete: return Theme.rose
         case .run: return Theme.amber
         default: return Theme.textDim
         }

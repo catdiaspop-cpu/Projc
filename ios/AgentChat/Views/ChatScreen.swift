@@ -247,6 +247,14 @@ struct TopBar: View {
     private var live: Bool { store.settings.isConfigured || store.demoMode }
     private var isAgent: Bool { store.activeChat?.isAgent ?? false }
 
+    /// Компактный счётчик: 1.2k / 340.
+    private var tokenLabel: String {
+        func short(_ n: Int) -> String {
+            n >= 1000 ? String(format: "%.1fk", Double(n) / 1000) : "\(n)"
+        }
+        return "↑\(short(store.tokensIn)) ↓\(short(store.tokensOut))"
+    }
+
     var body: some View {
         HStack(spacing: 9) {
             Button(action: onChats) {
@@ -283,6 +291,14 @@ struct TopBar: View {
                     Capsule().fill(Theme.panel.opacity(0.85))
                         .overlay(Capsule().strokeBorder(Theme.stroke, lineWidth: 1))
                 )
+                .overlay(alignment: .bottom) {
+                    if store.tokensIn + store.tokensOut > 0 {
+                        Text(tokenLabel)
+                            .font(.system(size: 8.5, design: .monospaced))
+                            .foregroundStyle(Theme.textMute)
+                            .offset(y: 11)
+                    }
+                }
             }
 
             Spacer(minLength: 0)
@@ -371,6 +387,17 @@ struct HeroBlock: View {
                 .padding(.horizontal, 4)
             }
             .padding(.top, 18)
+
+            if isAgent {
+                HStack(spacing: 6) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 10))
+                    Text("файлы проекта — в папке в шапке чата")
+                        .font(.system(size: 10.5))
+                }
+                .foregroundStyle(Theme.textMute)
+                .padding(.top, 12)
+            }
 
             if !isAgent {
                 Button {
