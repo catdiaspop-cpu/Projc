@@ -71,10 +71,83 @@ struct ChipView: View {
                 .padding(.vertical, 9)
                 .background(
                     Capsule().fill(Theme.panel)
-                        .overlay(Capsule().strokeBorder(Theme.stroke, lineWidth: 1))
+                        .overlay(Capsule().strokeBorder(Theme.strokeSoft, lineWidth: 1))
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableStyle())
+    }
+}
+
+// ── Блок «думает» ───────────────────────────────────────────
+/// Как «Thought for 3 s» в Gemini: полоска с вращающимися точками,
+/// а внутри — рассуждения модели, если шлюз их прислал.
+struct ThinkBlock: View {
+    var text: String = ""
+    var seconds: Int = 0
+    var live: Bool = false
+
+    @State private var open = false
+
+    private var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                guard hasText else { return }
+                Haptics.tap()
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) { open.toggle() }
+            } label: {
+                HStack(spacing: 7) {
+                    if live {
+                        TypingDots(size: 4.2)
+                            .frame(width: 16, height: 16)
+                    } else {
+                        Image(systemName: "brain")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Theme.textMute)
+                            .frame(width: 16, height: 16)
+                    }
+                    Text(title)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Theme.textMute)
+                    if hasText {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(Theme.textMute.opacity(0.8))
+                            .rotationEffect(.degrees(open ? 180 : 0))
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if open && hasText {
+                Text(text)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.textDim)
+                    .lineSpacing(2)
+                    .padding(.top, 6)
+                    .padding(.leading, 1)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Theme.panel.opacity(0.65))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Theme.strokeSoft, lineWidth: 1)
+                )
+        )
+    }
+
+    private var title: String {
+        if live { return "думает…" }
+        if seconds > 0 { return "думал \(seconds) с" }
+        return "размышления"
     }
 }
 
@@ -114,12 +187,23 @@ struct MessageBubble: View {
                         .shadow(color: .black.opacity(0.3), radius: 12, y: 5)
                 } else {
                     if message.isEmpty && streaming && message.steps.isEmpty {
-                        TypingDots()
-                            .padding(.vertical, 6)
+                        // пока модель молчит — только три точки, без плашки:
+                        // пустой блок выглядел как сломанный интерфейс
+                        TypingDots(size: 4.5)
+                            .frame(width: 22, height: 22)
+                            .padding(.vertical, 4)
                     } else {
                         VStack(alignment: .leading, spacing: 10) {
+                            if !message.thinking.isEmpty || message.thinkSeconds > 0 || (streaming && message.isEmpty) {
+                                ThinkBlock(
+                                    text: message.thinking,
+                                    seconds: message.thinkSeconds,
+                                    live: streaming && message.isEmpty
+                                )
+                            }
                             if !message.isEmpty {
                                 RichText(text: message.text, isError: message.isError)
+                                    .transition(.opacity)
                             }
                             if message.isError && (AppStore.looksLikeModelIssue(message.text) || isLast) {
                                 HStack(spacing: 8) {
@@ -221,8 +305,8 @@ struct MessageBubble: View {
 // ── «Печатает» ──────────────────────────────────────────────
 struct TypingDots: View {
     /// Три белые точки вращаются треугольником — «модель думает».
-    var size: CGFloat = 7
-    var dot: Color = Color(hex: 0xE9EDF3)
+    var size: CGFloat = 5
+    var dot: Color = .white
 
     @State private var spin = false
     @State private var pulse = false
@@ -335,10 +419,14 @@ struct AgentStepsView: View {
                     Divider().overlay(Theme.strokeSoft)
                     ForEach(steps) { step in
                         row(step)
+                            .transition(.asymmetric(
+                                insertion: .opacity.combined(with: .move(edge: .top)),
+                                removal: .opacity
+                            ))
                     }
                     if live {
                         HStack(spacing: 6) {
-                            ProgressView().tint(Theme.accent2).scaleEffect(0.55)
+                            MiniDots()
                             Text("работаю…")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(Theme.textMute)

@@ -30,6 +30,8 @@ final class AppStore: ObservableObject {
     @Published var tokensOut = 0
     /// Последние символы сырого ответа шлюза — для честной ошибки.
     private var lastRawSnippet: String?
+    /// Сколько секунд занял последний ответ — для плашки «think».
+    var lastThinkSeconds = 0
 
     // ── Служебное ────────────────────────────────────────────
     private var streamTask: Task<Void, Never>?
@@ -304,7 +306,7 @@ final class AppStore: ObservableObject {
             model: settings.model,
             messages: requestMessages(systemExtra: nil),
             stream: true,
-            temperature: 0.7
+            temperature: store.settings.temperature
         )
         let request = try buildRequest(payload)
         tokensIn += Self.approxTokens(payload.messages.map { message in
@@ -312,6 +314,7 @@ final class AppStore: ObservableObject {
             return ""
         }.joined(separator: " "))
 
+        let started = Date()
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError.badResponse }
         guard (200..<300).contains(http.statusCode) else {
@@ -330,9 +333,16 @@ final class AppStore: ObservableObject {
             guard line.hasPrefix("data:") else { continue }
             let chunk = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
             if chunk.isEmpty || chunk == "[DONE]" { continue }
-            let piece = Self.digReply(Self.jsonValue(chunk) as Any).text
-            if !piece.isEmpty {
-                collected += piece
+            let parsed = Self.digReply(Self.jsonValue(chunk) as Any)
+            if !parsed.think.isEmpty {
+                let think = parsed.think
+                self.patch(at: position) { msg in
+                    msg.thinking += think
+                    msg.thinkSeconds = max(1, Int(Date().timeIntervalSince(started).rounded()))
+                }
+            }
+            if !parsed.text.isEmpty, parsed.text != parsed.think {
+                collected += parsed.text
                 self.patch(at: position) { $0.text = collected }
             }
         }
@@ -344,6 +354,9 @@ final class AppStore: ObservableObject {
                 self.patch(at: position) { $0.text = whole }
             }
         }
+
+        lastThinkSeconds = max(1, Int(Date().timeIntervalSince(started).rounded()))
+        self.patch(at: position) { $0.thinkSeconds = lastThinkSeconds }
 
         tokensOut += Self.approxTokens(collected)
         if collected.isEmpty {
@@ -380,10 +393,12 @@ final class AppStore: ObservableObject {
         var lastError: String?
         var executed = 0
         var toolsEnabled = initialTools
+        var thinkSeconds = 0
 
         for round in 0..<12 {
             try Task.checkCancellation()
             agentActivity = round == 0 ? "думает" : "продолжает"
+            let roundStart = Date()
 
             var reply: AgentReply
             do {
@@ -411,6 +426,16 @@ final class AppStore: ObservableObject {
                 throw error
             }
             lastRawSnippet = reply.raw.isEmpty ? nil : Self.snippet(reply.raw)
+
+            // «think»: сколько модель думала в этом круге и что рассказала
+            let spent = max(1, Int(Date().timeIntervalSince(roundStart).rounded()))
+            thinkSeconds += spent
+            self.patch(at: position) { msg in
+                msg.thinkSeconds = thinkSeconds
+                if !reply.think.isEmpty {
+                    msg.thinking += (msg.thinking.isEmpty ? "" : "\n") + reply.think
+                }
+            }
 
             let parsed = AgentProtocol.parse(reply.text, workspace: workspace)
             // нативные вызовы шлюза приоритетнее: текст в таком ответе
@@ -500,8 +525,8 @@ final class AppStore: ObservableObject {
             model: settings.model,
             messages: turns,
             stream: false,
-            temperature: 0.3,
-            max_tokens: 8_000
+            temperature: settings.temperature,
+            max_tokens: settings.maxTokens
         )
         if toolsEnabled { payload.tools = AgentProtocol.toolSpecs }
         return try await sendCompletion(buildRequest(payload))
@@ -527,16 +552,18 @@ final class AppStore: ObservableObject {
         var text = ""
         var calls: [AgentProtocol.Call] = []
         var id: String?
+        var think = ""
 
         if let value = jsonValue(raw) {
             let found = digReply(value)
             text = found.text
             calls = found.calls
             id = found.id
+            think = found.think
         }
 
         // SSE: несколько `data:` строк, каждая может нести tool_calls
-        if text.isEmpty && calls.isEmpty && (raw.contains("data:") || raw.contains("event:")) {
+        if calls.isEmpty && (text.isEmpty || think.isEmpty) && (raw.contains("data:") || raw.contains("event:")) {
             var collected = ""
             for line in raw.split(separator: "\n") {
                 var s = line.trimmingCharacters(in: .whitespaces)
@@ -547,6 +574,7 @@ final class AppStore: ObservableObject {
                 let piece = digReply(value)
                 collected += piece.text
                 calls += piece.calls
+                think += piece.think
                 if let cid = piece.id { id = cid }
             }
             text = collected
@@ -557,16 +585,18 @@ final class AppStore: ObservableObject {
             text = raw
         }
 
-        if !text.isEmpty { return AgentReply(text: text, raw: raw, id: id, nativeCalls: calls) }
-        if !calls.isEmpty { return AgentReply(text: "", raw: raw, id: id, nativeCalls: calls) }
-        return AgentReply(text: "", raw: raw, id: id)
+        // если шлюз отдал только рассуждения — это и есть ответ
+        if text.isEmpty && !think.isEmpty { text = think; think = "" }
+
+        return AgentReply(text: text, raw: raw, id: id, nativeCalls: calls, think: think)
     }
 
     /// Достаём из дерева ответа текст, id и нативные вызовы.
-    static func digReply(_ value: Any) -> (text: String, calls: [AgentProtocol.Call], id: String?) {
+    static func digReply(_ value: Any) -> (text: String, calls: [AgentProtocol.Call], id: String?, think: String) {
         var text = ""
         var calls: [AgentProtocol.Call] = []
         var id: String?
+        var think = ""
 
         if let dict = value as? [String: Any] {
             if let callID = dict["id"] as? String, callID.hasPrefix("chatcmpl") == false, id == nil {
@@ -592,15 +622,18 @@ final class AppStore: ObservableObject {
                     }
                 }
             }
-            if text.isEmpty, let reasoning = dict["reasoning_content"] as? String, !reasoning.isEmpty {
-                text = reasoning
+            // рассуждения: reasoning_content, reasoning, thinking, analysis
+            for key in ["reasoning_content", "reasoning", "thinking", "analysis"] {
+                if let piece = dict[key] as? String, !piece.isEmpty { think += piece }
             }
+            if text.isEmpty, !think.isEmpty { text = think }
             if calls.isEmpty && text.isEmpty {
                 for key in ["choices", "message", "delta", "data", "output", "result", "response", "candidates"] {
                     guard let child = dict[key] else { continue }
                     let inner = digReply(child)
                     text += inner.text
                     calls += inner.calls
+                    think += inner.think
                     if id == nil, let cid = inner.id { id = cid }
                 }
             }
@@ -609,12 +642,13 @@ final class AppStore: ObservableObject {
                 let inner = digReply(child)
                 text += inner.text
                 calls += inner.calls
+                think += inner.think
                 if id == nil, let cid = inner.id { id = cid }
             }
         } else if let string = value as? String {
             text = string
         }
-        return (text, calls, id)
+        return (text, calls, id, think)
     }
 
     /// JSON из строки: объект, массив или одиночное значение.
@@ -955,6 +989,8 @@ struct AgentReply {
     var raw: String
     var id: String?
     var nativeCalls: [AgentProtocol.Call] = []
+    /// рассуждения модели, если шлюз их вернул отдельным полем
+    var think: String = ""
 }
 
 // ── Ответы шлюза ─────────────────────────────────────────────

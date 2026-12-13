@@ -92,10 +92,12 @@ struct ChatScreen: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: store.messages.count) { _, _ in
-                withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
             }
             .onChange(of: store.messages.last?.text) { _, _ in
-                proxy.scrollTo("bottom", anchor: .bottom)
+                withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .onChange(of: store.messages.last?.steps.count ?? 0) { _, _ in
                 withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("bottom", anchor: .bottom) }
@@ -114,6 +116,7 @@ struct ChatScreen: View {
             onCopy: { copy(message) },
             onRegenerate: { store.regenerate() }
         )
+        .riseIn()
         .id(message.id)
     }
 
@@ -318,15 +321,13 @@ struct TopBar: View {
             }
             .buttonStyle(.plain)
 
-            // профиль: статус подключения + настройки
+            // статус подключения: точка вместо буквы-аватара
             Button(action: onSettings) {
                 ZStack {
                     Circle()
-                        .fill(Theme.accent.opacity(live ? 1 : 0.28))
+                        .fill(Theme.panel)
                         .frame(width: 38, height: 38)
-                    Text(live ? "A" : "?")
-                        .font(.system(size: 16, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
+                    StatusDot(on: live)
                 }
             }
             .buttonStyle(.plain)
@@ -598,16 +599,9 @@ struct Composer: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            HStack(spacing: 8) {
-                ModeSwitch()
-                Spacer(minLength: 0)
-                if !store.settings.isConfigured && !store.demoMode {
-                    Text("демо")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(Theme.textMute)
-                }
-            }
-            .padding(.top, 10)
+            ModeSwitch()
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.top, 10)
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 4)

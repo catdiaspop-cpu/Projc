@@ -22,6 +22,10 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var attachments: [Attachment] = []
     /// шаги агента: какие инструменты он вызвал и что вышло
     var steps: [AgentStep] = []
+    /// рассуждения модели (reasoning / think), если шлюз их отдаёт
+    var thinking: String = ""
+    /// сколько секунд думала модель — показываем в плашке «think»
+    var thinkSeconds: Int = 0
 
     var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
@@ -66,6 +70,12 @@ struct Settings: Codable, Equatable {
     /// аккуратно переносить длинные блоки кода
     var wrapCode: Bool = true
 
+    // параметры запроса
+    /// 0 — сухо и по делу, 1 — свободно
+    var temperature: Double = 0.7
+    /// предел ответа в токенах
+    var maxTokens: Int = 4096
+
     var isConfigured: Bool {
         !apiKey.trimmingCharacters(in: .whitespaces).isEmpty && hasValidURL
     }
@@ -83,6 +93,27 @@ struct Settings: Codable, Equatable {
 
     var host: String {
         URL(string: baseURL)?.host ?? baseURL
+    }
+
+    init() {}
+
+    /// Старые сохранения не содержат новых полей — читаем по одному,
+    /// иначе после обновления настройки слетали бы целиком.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = Settings()
+        baseURL = (try? c.decode(String.self, forKey: .baseURL)) ?? defaults.baseURL
+        apiKey = (try? c.decode(String.self, forKey: .apiKey)) ?? ""
+        model = (try? c.decode(String.self, forKey: .model)) ?? defaults.model
+        systemPrompt = (try? c.decode(String.self, forKey: .systemPrompt)) ?? ""
+        compactMode = (try? c.decode(Bool.self, forKey: .compactMode)) ?? false
+        fontSize = (try? c.decode(Double.self, forKey: .fontSize)) ?? 16
+        sendOnEnter = (try? c.decode(Bool.self, forKey: .sendOnEnter)) ?? false
+        showTimestamps = (try? c.decode(Bool.self, forKey: .showTimestamps)) ?? false
+        expandSteps = (try? c.decode(Bool.self, forKey: .expandSteps)) ?? true
+        wrapCode = (try? c.decode(Bool.self, forKey: .wrapCode)) ?? true
+        temperature = (try? c.decode(Double.self, forKey: .temperature)) ?? defaults.temperature
+        maxTokens = (try? c.decode(Int.self, forKey: .maxTokens)) ?? defaults.maxTokens
     }
 }
 

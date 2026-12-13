@@ -57,6 +57,7 @@ struct SettingsScreen: View {
                     .padding(.top, 6)
 
                     connectionSection
+                    generationSection
                     behaviorSection
                     appearanceSection
                     dataSection
@@ -277,6 +278,65 @@ struct SettingsScreen: View {
             toggle("Отправлять по Enter", detail: "выключено — Enter переносит строку", binding: binding(\.sendOnEnter))
             toggle("Показывать шаги агента", detail: "что именно сделал агент в проекте", binding: binding(\.expandSteps))
         }
+    }
+
+    // ── Параметры ответа ─────────────────────────────────────
+    private var generationSection: some View {
+        section("Ответ модели") {
+            field("Температура", hint: temperatureHint) {
+                VStack(spacing: 4) {
+                    Slider(value: binding(\.temperature), in: 0...1.5, step: 0.05)
+                        .tint(Theme.accent)
+                    HStack {
+                        Text("точно")
+                        Spacer()
+                        Text(String(format: "%.2f", store.settings.temperature))
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(Theme.text)
+                        Spacer()
+                        Text("свободно")
+                    }
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.textMute)
+                }
+            }
+
+            field("Max output", hint: "предел ответа в токенах") {
+                HStack(spacing: 10) {
+                    ForEach([1_024, 2_048, 4_096, 8_192], id: \.self) { value in
+                        let active = store.settings.maxTokens == value
+                        Button {
+                            Haptics.tap()
+                            var next = store.settings
+                            next.maxTokens = value
+                            store.settings = next
+                        } label: {
+                            Text(shortTokens(value))
+                                .font(.system(size: 12.5, weight: active ? .semibold : .regular, design: .monospaced))
+                                .foregroundStyle(active ? .white : Theme.textDim)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 34)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(active ? Theme.accent : Theme.bgSoft)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private var temperatureHint: String {
+        let t = store.settings.temperature
+        if t < 0.4 { return "сухо и по делу" }
+        if t < 0.9 { return "обычный баланс" }
+        return "свободно и творчески"
+    }
+
+    private func shortTokens(_ value: Int) -> String {
+        value >= 1000 ? "\(value / 1000)k" : "\(value)"
     }
 
     // ── Внешний вид ──────────────────────────────────────────

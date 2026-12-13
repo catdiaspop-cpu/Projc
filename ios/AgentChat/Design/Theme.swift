@@ -253,3 +253,36 @@ struct AppBackground: View {
         .allowsHitTesting(false)
     }
 }
+
+
+// ── Отклик на нажатие ───────────────────────────────────────
+/// Мягкое «продавливание» карточек и капсул: интерфейс кажется живым.
+struct PressableStyle: ButtonStyle {
+    var scale: CGFloat = 0.97
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1)
+            .opacity(configuration.isPressed ? 0.9 : 1)
+            .animation(.spring(response: 0.26, dampingFraction: 0.7), value: configuration.isPressed)
+    }
+}
+
+// ── Появление сообщения ─────────────────────────────────────
+/// Каждый новый пузырь всплывает снизу и проявляется — без «прыжков» ленты.
+struct RiseIn: ViewModifier {
+    @State private var shown = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(shown ? 1 : 0)
+            .offset(y: shown ? 0 : 12)
+            .onAppear {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) { shown = true }
+            }
+    }
+}
+
+extension View {
+    func riseIn() -> some View { modifier(RiseIn()) }
+}
