@@ -37,52 +37,24 @@ enum Demo {
 }
 
 extension Demo {
-    /// Ответ агента в демо-режиме: показывает шаги и вносит настоящий файл,
-    /// чтобы превью и папка проекта вели себя как в жизни.
+    /// Ответ агента в демо-режиме: настоящий JSON-вызов инструмента,
+    /// чтобы демо шло ровно тем же путём, что и живой ответ шлюза.
     static func agentReply(hasProject: Bool) -> String {
         if hasProject {
-            return """
-            Прочитал проект и добавил заголовок на страницу.
+            return #"""
+            Сейчас поправлю заголовок на странице.
 
-            ```tool
-            replace path="index.html"
-            <h1>Привет</h1>
-            ---
-            <h1>Привет, это AgentChat</h1>
-            ```
-            """
+            {"tool":"replace","path":"index.html","find":"<h1>Привет</h1>","replace":"<h1>Привет, это AgentChat</h1>"}
+
+            Готово: заголовок обновлён.
+            """#
         }
-        return """
-        Сделал стартовую страницу: минимальный валидный HTML без зависимостей,
-        чтобы превью открылось сразу.
+        return #"""
+        Сделаю стартовую страницу: один файл, без зависимостей, превью откроется сразу.
 
-        ```tool
-        write path="index.html"
-        <!doctype html>
-        <html lang="ru">
-        <head>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>Мой проект</title>
-          <style>
-            body { margin:0; font:16px/1.5 -apple-system, system-ui, sans-serif;
-                   background:#0b0f16; color:#e9eff7; display:grid; place-items:center;
-                   min-height:100vh; }
-            h1 { font-size:32px; background:linear-gradient(90deg,#6e8bff,#a855f7);
-                 -webkit-background-clip:text; color:transparent; }
-            p { color:#93a1b3; }
-          </style>
-        </head>
-        <body>
-          <main>
-            <h1>Привет, это AgentChat</h1>
-            <p>Файл написан агентом. Открой превью — страница уже работает.</p>
-          </main>
-        </body>
-        </html>
-        ```
+        {"tool":"write","path":"index.html","content":"<!doctype html>\n<html lang=\"ru\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>Мой проект</title>\n  <style>\n    body { margin:0; font:16px/1.5 -apple-system, system-ui, sans-serif;\n           background:#0b0f16; color:#e9eff7; display:grid; place-items:center;\n           min-height:100vh; }\n    h1 { font-size:32px; background:linear-gradient(90deg,#6e8bff,#a855f7);\n         -webkit-background-clip:text; color:transparent; }\n    p { color:#93a1b3; }\n  </style>\n</head>\n<body>\n  <main>\n    <h1>Привет, это AgentChat</h1>\n    <p>Файл написан агентом. Открой превью — страница уже работает.</p>\n  </main>\n</body>\n</html>"}
 
         Дальше могу добавить кнопку, форму или подключить React.
-        """
+        """#
     }
 }

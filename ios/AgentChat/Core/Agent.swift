@@ -61,6 +61,13 @@ enum AgentProtocol {
         let tool: String
         let args: [String: String]
         let raw: String
+        /// id нативного вызова: по нему шлюз сопоставляет результат
+        var id: String = UUID().uuidString
+        /// аргументы в JSON — в таком виде их ждёт поле tool_calls
+        var argumentsJSON: String {
+            (try? JSONSerialization.data(withJSONObject: args, options: [.sortedKeys]))
+                .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        }
     }
 
     struct Parsed {
@@ -70,277 +77,201 @@ enum AgentProtocol {
         let calls: [Call]
     }
 
-    /// Блоки вида:
-    /// ```tool
-    /// write path="src/App.jsx"
-    /// <содержимое файла>
-    /// ```
+    /// Разбор ответа агента: только JSON-вызовы инструментов.
     ///
-    /// Модели любят писать и по-своему: ` ``` tool `, ` ```tool:write `,
-    /// тройные обратные кавычки без закрывающих в конце ответа. Все эти
-    /// варианты понимаем — иначе агент «замолкал» посреди работы.
+    /// Угадывать по тексту («наверное, он хотел записать index.html»)
+    /// мы перестали: это давало ложные действия и обрезанные ответы.
+    /// Понимаем два вида JSON, оба встречаются у шлюзов:
+    ///   {"tool":"write","path":"index.html","content":"…"}
+    ///   {"name":"write","arguments":{"path":"index.html","content":"…"}}
+    /// Плюс массив таких объектов и нативные OpenAI `tool_calls`.
+    /// Всё остальное — обычный текст ответа.
     static func parse(_ text: String, workspace: String? = nil) -> Parsed {
-        var prose = text
-        var calls: [Call] = []
-
-        while let start = toolFenceStart(in: prose) {
-            guard let end = prose.range(of: "```", range: start.upperBound..<prose.endIndex) else {
-                // Блок не закрыт: обычно значит, что ответ оборвался.
-                // Берём остаток как тело — так действие всё равно выполнится.
-                let block = String(prose[start.upperBound...])
-                if let call = parseBlock(block), isKnownTool(call.tool) {
-                    calls.append(call)
-                    prose.removeSubrange(start.lowerBound..<prose.endIndex)
-                }
-                break
-            }
-            let block = String(prose[start.upperBound..<end.lowerBound])
-            if let call = parseBlock(block), isKnownTool(call.tool) {
-                calls.append(call)
-            }
-            prose.removeSubrange(start.lowerBound..<end.upperBound)
+        guard let calls = jsonCalls(in: text) else {
+            return Parsed(prose: text.trimmingCharacters(in: .whitespacesAndNewlines), calls: [])
         }
-
-        // Модель могла ответить нативным вызовом в JSON — тоже разбираем.
-        if calls.isEmpty, let json = jsonCalls(in: prose) {
-            calls = json.calls
-            prose = json.prose
-        }
-
-        var cleaned = prose.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Модель написала «сейчас вызову инструмент», но самого блока нет:
-        // считаем это вызовом по тексту, чтобы не обрывать диалог.
-        if calls.isEmpty, let call = guessedCall(in: cleaned, workspace: workspace) {
-            calls = [call]
-            cleaned = ""
-        } else if calls.isEmpty {
-            cleaned = stripDanglingFence(cleaned)
-        }
-
-        return Parsed(prose: cleaned, calls: calls)
+        return Parsed(prose: stripJSON(calls.rawJSON, from: text), calls: calls.calls)
     }
 
-    /// Начало блока инструмента в любом из ходовых написаний.
-    private static func toolFenceStart(in text: String) -> Range<String.Index>? {
-        var best: Range<String.Index>?
-        for marker in ["```tool", "``` tool", "```Tool", "```TOOL"] {
-            if let r = text.range(of: marker) {
-                if best == nil || r.lowerBound < best!.lowerBound { best = r }
-            }
-        }
-        return best
-    }
-
-    private static func stripDanglingFence(_ text: String) -> String {
-        var out = text
-        if let r = out.range(of: "```tool") { out = String(out[out.startIndex..<r.lowerBound]) }
-        if out.hasSuffix("```") { out.removeLast(3) }
-        return out.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    static let knownTools: Set<String> = [
-        "read", "открыть", "write", "записать", "replace", "заменить",
-        "create", "создать", "mkdir", "delete", "удалить", "move", "переместить",
-        "list", "список", "ls", "run", "проверить", "note", "план",
-    ]
-
-    static func isKnownTool(_ tool: String) -> Bool { knownTools.contains(tool.lowercased()) }
-
-    // ── Нативные вызовы ───────────────────────────────────────
-    /// `{"tool":"write","path":"a.html","content":"…"}` или OpenAI-подобный
-    /// `{"name":"write","arguments":{…}}` — достаём как обычный Call.
-    private static func jsonCalls(in text: String) -> (prose: String, calls: [Call])? {
-        guard let start = text.firstIndex(of: "{"),
-              let end = text.lastIndex(of: "}"), start < end else { return nil }
-        var json = String(text[start...end])
-        // голые переводы строк внутри строк ломают парсер — экранируем
-        json = json.replacingOccurrences(of: "\n", with: "\\n")
-        guard let data = json.data(using: .utf8),
-              let root = try? JSONSerialization.jsonObject(with: data) else { return nil }
+    // ── JSON-вызовы ───────────────────────────────────────────
+    /// Достаём вызовы из любого JSON-фрагмента ответа. Возвращаем и сам
+    /// фрагмент, чтобы вырезать его из текста, который видит пользователь.
+    static func jsonCalls(in text: String) -> (calls: [Call], rawJSON: String)? {
+        guard let fragment = jsonFragment(in: text),
+              let root = parseJSON(fragment) else { return nil }
 
         var items: [[String: Any]] = []
-        if let dict = root as? [String: Any] {
-            if let arr = dict["tool_calls"] as? [[String: Any]] { items = arr }
-            else if let arr = dict["calls"] as? [[String: Any]] { items = arr }
-            else if dict["tool"] != nil || dict["name"] != nil { items = [dict] }
-            else if let function = dict["function"] as? [String: Any] { items = [function] }
-        } else if let arr = root as? [[String: Any]] {
-            items = arr
+        if let array = root as? [Any] {
+            items = array.compactMap { $0 as? [String: Any] }
+        } else if let dict = root as? [String: Any] {
+            if let calls = dict["tool_calls"] as? [[String: Any]] { items = calls }
+            else if let calls = dict["calls"] as? [[String: Any]] { items = calls }
+            else { items = [dict] }
         }
-        guard !items.isEmpty else { return nil }
 
         var calls: [Call] = []
         for item in items {
-            var dict = item
-            if let fn = item["function"] as? [String: Any] {
-                dict = fn
-                if let args = fn["arguments"] as? String,
-                   let d = args.data(using: .utf8),
-                   let parsed = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
-                    dict.merge(parsed) { _, new in new }
-                } else if let args = fn["arguments"] as? [String: Any] {
-                    dict.merge(args) { _, new in new }
-                }
-            }
-            let tool = (dict["tool"] as? String ?? dict["name"] as? String ?? "").lowercased()
-            guard isKnownTool(tool) else { continue }
-            var args: [String: String] = [:]
-            for (k, v) in dict where !["tool", "name", "arguments", "function"].contains(k) {
-                if let str = v as? String { args[k] = str }
-                else if let n = v as? NSNumber { args[k] = n.stringValue }
-            }
-            calls.append(Call(tool: tool, args: args, raw: json))
+            if let call = call(from: item) { calls.append(call) }
         }
         guard !calls.isEmpty else { return nil }
-
-        var prose = text
-        prose.removeSubrange(start...end)
-        return (prose.trimmingCharacters(in: .whitespacesAndNewlines), calls)
+        return (calls, fragment)
     }
 
-    /// Последний шанс: модель написала «вызываю write для index.html» и
-    /// остановилась. Достаём имя инструмента и путь из текста.
-    private static func guessedCall(in text: String, workspace: String?) -> Call? {
-        guard !text.isEmpty else { return nil }
-        let lower = text.lowercased()
-        let verbs: [(String, [String])] = [
-            ("write", ["запишу", "записать", "создам файл", "запишу файл", "write"]),
-            ("replace", ["заменю", "поменяю", "исправлю", "replace"]),
-            ("read", ["прочитаю", "открою", "read"]),
-            ("list", ["посмотрю", "покажу список", "list"]),
-        ]
-        guard let verb = verbs.first(where: { pair in pair.1.contains(where: { lower.contains($0) }) })?.0 else {
-            return nil
-        }
-        // путь: что-то похожее на файл, желательно существующий
-        let tokens = text.split(whereSeparator: { " \n\t\"'`()[]{}<>«»,;".contains($0) }).map(String.init)
-        let candidates = tokens.filter { token in
-            token.contains(".") && !token.contains("://") && token.count < 80
-        }
-        let existing = workspace.map { ws in
-            candidates.filter { WorkspaceService.read(ws, path: $0) != nil }
-        } ?? []
-        guard let path = existing.first ?? candidates.first else { return nil }
-        if verb == "write" { return nil }  // содержимого нет — писать нечего
-        return Call(tool: verb, args: ["path": path], raw: text)
-    }
+    /// Один объект → вызов. Понимает и плоский вид, и вложенный `arguments`.
+    static func jsonCall(from item: [String: Any]) -> Call? { call(from: item) }
 
-    /// Один блок: заголовок с инструментом и аргументами + тело.
-    static func parseBlock(_ block: String) -> Call? {
-        let lines = block.split(separator: "\n", omittingEmptySubsequences: false)
-        guard let head = lines.first else { return nil }
-        var header = head.trimmingCharacters(in: .whitespaces)
-        // «tool: write path=…» тоже понимаем
-        if header.lowercased().hasPrefix("tool:") {
-            header = String(header.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+    private static func call(from item: [String: Any]) -> Call? {
+        var dict = item
+        if let fn = item["function"] as? [String: Any] {
+            dict = fn
         }
-        guard !header.isEmpty else { return nil }
+        if let rawArgs = dict["arguments"] as? String,
+           let parsed = parseJSON(rawArgs) as? [String: Any] {
+            dict.merge(parsed) { _, new in new }
+        } else if let args = dict["arguments"] as? [String: Any] {
+            dict.merge(args) { _, new in new }
+        }
 
-        let parts = header.split(separator: " ", maxSplits: 1).map(String.init)
-        let tool = parts[0].lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+        let rawName = (dict["tool"] as? String) ?? (dict["name"] as? String)
+            ?? (item["tool"] as? String) ?? (item["name"] as? String) ?? ""
+        let tool = rawName.lowercased().trimmingCharacters(in: .whitespaces)
         guard isKnownTool(tool) else { return nil }
-        let rest = parts.count > 1 ? parts[1] : ""
 
-        var args = parseArgs(rest)
-        let body = lines.dropFirst().joined(separator: "\n")
-        if !body.isEmpty {
-            if tool == "write" || tool == "записать" {
-                args["content"] = stripOuterFence(body)
-            } else if tool == "replace" || tool == "заменить" {
-                // тело вида: FIND\n---\nREPLACE
-                let halves = body.components(separatedBy: "\n---\n")
-                if halves.count > 1 {
-                    args["find"] = halves.first ?? ""
-                    args["replace"] = halves.dropFirst().joined(separator: "\n---\n")
+        var args: [String: String] = [:]
+        for (key, value) in dict {
+            if ["tool", "name", "arguments", "function", "type", "id"].contains(key) { continue }
+            if let string = value as? String { args[key] = string }
+            else if let number = value as? NSNumber { args[key] = number.stringValue }
+        }
+        let identifier = (item["id"] as? String) ?? (dict["id"] as? String) ?? UUID().uuidString
+        return Call(tool: tool, args: args, raw: rawName, id: identifier)
+    }
+
+    /// Первый полноценный JSON-объект или массив в тексте.
+    static func jsonFragment(in text: String) -> String? {
+        guard let start = text.firstIndex(where: { $0 == "{" || $0 == "[" }) else { return nil }
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var index = start
+        while index < text.endIndex {
+            let char = text[index]
+            if escaped { escaped = false }
+            else if char == "\\" && inString { escaped = true }
+            else if char == "\"" { inString.toggle() }
+            else if !inString {
+                if char == "{" || char == "[" { depth += 1 }
+                if char == "}" || char == "]" {
+                    depth -= 1
+                    if depth == 0 { return String(text[start...index]) }
                 }
             }
+            index = text.index(after: index)
         }
-        return Call(tool: tool, args: args, raw: String(block))
+        return nil
     }
 
-    /// `path="src/a.js" content="..."` → словарь. Кавычки любые.
-    static func parseArgs(_ raw: String) -> [String: String] {
-        var out: [String: String] = [:]
-        var index = raw.startIndex
-        while index < raw.endIndex {
-            // ключ
-            guard let eq = raw[index...].firstIndex(of: "=") else { break }
-            let key = raw[index..<eq].trimmingCharacters(in: CharacterSet(charactersIn: " \n\t,"))
-            var value = ""
-            var cursor = raw.index(after: eq)
-            if cursor < raw.endIndex, raw[cursor] == "\"" || raw[cursor] == "'" {
-                let quote = raw[cursor]
-                cursor = raw.index(after: cursor)
-                while cursor < raw.endIndex, raw[cursor] != quote {
-                    value.append(raw[cursor]); cursor = raw.index(after: cursor)
-                }
-                if cursor < raw.endIndex { cursor = raw.index(after: cursor) }
-            } else {
-                while cursor < raw.endIndex, raw[cursor] != " " {
-                    value.append(raw[cursor]); cursor = raw.index(after: cursor)
-                }
-            }
-            if !key.isEmpty { out[key] = value }
-            index = cursor
-            while index < raw.endIndex, raw[index] == " " { index = raw.index(after: index) }
-        }
-        return out
+    static func parseJSON(_ raw: String) -> Any? {
+        guard let data = raw.data(using: .utf8) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
     }
 
-    private static func stripOuterFence(_ body: String) -> String {
-        var text = body
-        if text.hasSuffix("\n") { text.removeLast() }
-        return text
+    private static func stripJSON(_ fragment: String, from text: String) -> String {
+        guard let range = text.range(of: fragment) else {
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var out = text
+        out.removeSubrange(range)
+        out = out.replacingOccurrences(of: "```json", with: "")
+        out = out.replacingOccurrences(of: "```", with: "")
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    // ── Инструменты для шлюза ───────────────────────────────
+    /// Описание инструментов в формате OpenAI. Отдаём их в запросе — модель
+    /// вызывает их как положено, а не пишет прозу про «сейчас запишу файл».
+    static let toolSpecs: [ToolSpec] = [
+        ToolSpec(name: "list", description: "Показать файлы в папке проекта",
+                 parameters: [.init(name: "path", description: "папка, \".\" для корня", required: false)]),
+        ToolSpec(name: "read", description: "Прочитать файл",
+                 parameters: [.init(name: "path", description: nil, required: true)]),
+        ToolSpec(name: "write", description: "Создать или перезаписать файл целиком",
+                 parameters: [.init(name: "path", description: nil, required: true),
+                              .init(name: "content", description: "содержимое файла целиком", required: true)]),
+        ToolSpec(name: "replace", description: "Заменить фрагмент в файле",
+                 parameters: [.init(name: "path", description: nil, required: true),
+                              .init(name: "find", description: "старый текст, встречается ровно один раз", required: true),
+                              .init(name: "replace", description: "новый текст", required: true)]),
+        ToolSpec(name: "create", description: "Создать папку",
+                 parameters: [.init(name: "path", description: nil, required: true)]),
+        ToolSpec(name: "delete", description: "Удалить файл или папку",
+                 parameters: [.init(name: "path", description: nil, required: true)]),
+        ToolSpec(name: "move", description: "Переместить или переименовать",
+                 parameters: [.init(name: "from", description: nil, required: true),
+                              .init(name: "to", description: nil, required: true)]),
+    ]
 
     // ── Инструкция для модели ───────────────────────────────
+    /// Коротко: без примеров разметки. Формат вызова задаёт сам шлюз
+    /// (tools), поэтому в промпте только правила работы.
     static func systemPrompt(project: String, outline: String, canRun: Bool) -> String {
         """
-        Ты — агент внутри приложения AgentChat и работаешь с файлами проекта \
-        пользователя прямо на его телефоне.
+        Агент AgentChat. Работаешь с файлами проекта «\(project)» через инструменты.
 
-        Проект: \(project)
-        Файлы сейчас:
+        Сейчас в проекте:
         \(outline)
 
-        ── Как вызывать инструменты ──
-        Один инструмент — один блок. Заголовок блока и есть вызов,
-        тело блока — содержимое файла:
-
-        ```tool
-        write path="index.html"
-        <!doctype html>
-        <html><body><h1>Привет</h1></body></html>
-        ```
-
-        Несколько действий подряд — несколько блоков подряд в одном ответе.
-        Никаких объяснений внутри блока, только путь в заголовке и тело.
-
-        Инструменты:
-        - read path="index.html" — прочитать файл
-        - write path="index.html" — создать или перезаписать файл (тело — файл целиком)
-        - replace path="index.html" — заменить фрагмент: старый текст, строка ---, новый текст
-        - create path="assets" — создать папку
-        - delete path="old.js" — удалить
-        - move from="a.js" to="b.js" — переместить
-        - list path="." — что лежит в папке
-        - run — проверить, что превью открывается
-
-        ── Правила ──
-        1. Действуй сразу. Если нужно посмотреть файлы — вызови `list` или `read`
-           в этом же ответе, не спрашивай разрешения и не заканчивай ответ фразой
-           «сейчас вызову инструмент».
-        2. После каждого вызова ты получишь его результат и продолжишь работу.
-           Поэтому доводи дело до конца: вызови инструменты, потом скажи итог.
-        3. Пиши файлы целиком через write, если правок больше двух. Для мелкой
-           правки — replace.
-        4. Не выдумывай имена файлов: сначала list/read, потом правь.
-        5. Итог — одно-два предложения по-русски: что сделано. Без воды и
-           без пересказа кода.
-        6. Если просят сайт — сделай минимальный рабочий проект: index.html
-           (+ стили и скрипт при необходимости), чтобы превью открылось сразу.
-        \(canRun ? "7. Можешь проверить превью через `run`." : "")
+        Правила:
+        1. Не спрашивай разрешения — вызывай инструменты сразу.
+        2. Сначала list/read, потом правь. Имена файлов не выдумывай.
+        3. Файл целиком — write; мелкая правка — replace.
+        4. После действий — итог в одно-два предложения по-русски: что сделано.
+        5. Сайт = index.html со стилями внутри, чтобы превью открылось сразу.
+        \(canRun ? "6. Превью можно проверить вызовом run." : "")
         """
+    }
+}
+
+// ── Описание инструмента для шлюза ───────────────────────────
+/// Формат `tools` из OpenAI API, но типизированный — иначе JSONEncoder
+/// не умеет кодировать словари с `Any`.
+struct ToolSpec: Encodable {
+    struct Property: Encodable {
+        let name: String
+        let description: String?
+        let required: Bool
+    }
+
+    struct Function: Encodable {
+        struct Parameters: Encodable {
+            let type = "object"
+            let properties: [String: Detail]
+            let required: [String]
+
+            struct Detail: Encodable {
+                let type = "string"
+                let description: String?
+            }
+        }
+        let name: String
+        let description: String
+        let parameters: Parameters
+    }
+
+    let type = "function"
+    let function: Function
+
+    init(name: String, description: String, parameters: [Property]) {
+        self.function = Function(
+            name: name,
+            description: description,
+            parameters: Parameters(
+                properties: Dictionary(uniqueKeysWithValues: parameters.map {
+                    ($0.name, Parameters.Detail(type: "string", description: $0.description))
+                }),
+                required: parameters.filter { $0.required }.map { $0.name }
+            )
+        )
     }
 }
 

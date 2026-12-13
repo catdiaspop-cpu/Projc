@@ -28,6 +28,8 @@ final class AppStore: ObservableObject {
     /// Приблизительный расход токенов за сессию: запросы и ответы.
     @Published var tokensIn = 0
     @Published var tokensOut = 0
+    /// Последние символы сырого ответа шлюза — для честной ошибки.
+    private var lastRawSnippet: String?
 
     // ── Служебное ────────────────────────────────────────────
     private var streamTask: Task<Void, Never>?
@@ -316,39 +318,51 @@ final class AppStore: ObservableObject {
             throw APIError.status(http.statusCode, await FailureBody.message(bytes))
         }
 
+        // Шлюз иногда игнорирует stream:true и отдаёт один JSON целиком —
+        // ловим это и печатаем сразу, вместо пустого пузыря.
+        var buffer = ""
         var collected = ""
+        var sawSSE = false
         for try await line in bytes.lines {
             try Task.checkCancellation()
+            buffer += line + "\n"
+            if line.hasPrefix("data:") { sawSSE = true }
             guard line.hasPrefix("data:") else { continue }
             let chunk = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
             if chunk.isEmpty || chunk == "[DONE]" { continue }
-            guard let data = chunk.data(using: .utf8),
-                  let delta = try? JSONDecoder().decode(StreamChunk.self, from: data) else { continue }
-            if let piece = delta.choices.first?.delta.content, !piece.isEmpty {
+            let piece = Self.digReply(Self.jsonValue(chunk) as Any).text
+            if !piece.isEmpty {
                 collected += piece
                 self.patch(at: position) { $0.text = collected }
+            }
+        }
+
+        if !sawSSE {
+            let whole = Self.readReply(Data(buffer.utf8)).text
+            if !whole.isEmpty {
+                collected = whole
+                self.patch(at: position) { $0.text = whole }
             }
         }
 
         tokensOut += Self.approxTokens(collected)
         if collected.isEmpty {
             self.patch(at: position) { msg in
-                msg.text = "Модель вернула пустой ответ."
+                msg.text = "Модель вернула пустой ответ. Пришло: " + Self.snippet(buffer)
                 msg.isError = true
             }
         }
     }
 
     // ── Агент ────────────────────────────────────────────────
-    /// Цикл: модель просит действие → выполняем → отдаём результат → снова.
-    /// Максимум 12 кругов, все вызовы из одного ответа выполняются.
+    /// Цикл агента: запрос с описанием инструментов → модель возвращает
+    /// вызовы → выполняем → отдаём результаты → следующий круг.
     ///
-    /// Главное, что здесь исправлено: агент больше не «заканчивается»
-    /// на первой же просьбе вызвать инструмент. Если модель вместо блока
-    /// ```tool написала нативный вызов функции (или JSON), мы его понимаем;
-    /// если блоки вообще не пришли — просим модель продолжить, а не
-    /// оставляем пользователя с оборванным текстом.
-    private func runAgent(replyAt position: (Int, Int), prompt: String) async throws {
+    /// Формат вызова один — JSON (`tool_calls` шлюза или JSON-объект в ответе).
+    /// Текст больше не угадываем: раньше из фразы «сейчас запишу файл»
+    /// рождались ложные действия, а настоящий вызов терялся.
+    private func runAgent(replyAt position: (Int, Int), prompt: String,
+                          toolsEnabled initialTools: Bool = true) async throws {
         guard let workspace = activeChat?.workspaceID else { throw APIError.badResponse }
         WorkspaceService.ensure(workspace)
         let runner = AgentRunner(workspaceID: workspace)
@@ -358,56 +372,65 @@ final class AppStore: ObservableObject {
             outline: WorkspaceService.outline(workspace),
             canRun: false
         )
-        var transcript: [String] = []
+        /// Диалог с моделью внутри одного запроса пользователя:
+        /// ассистент с tool_calls → результаты → снова ассистент.
+        var turns: [WireMessage] = []
         var finalText = ""
         var madeChanges = false
         var lastError: String?
-        var nudges = 0
         var executed = 0
+        var toolsEnabled = initialTools
 
         for round in 0..<12 {
             try Task.checkCancellation()
             agentActivity = round == 0 ? "думает" : "продолжает"
 
-            let answer: String
+            var reply: AgentReply
             do {
-                answer = try await complete(systemExtra: systemExtra, extraTurns: transcript)
+                do {
+                    reply = try await complete(systemExtra: systemExtra, extraTurns: turns,
+                                               toolsEnabled: toolsEnabled)
+                } catch let error as APIError {
+                    // Шлюз не принимает описание инструментов (бывает у
+                    // самодельных прокси) — повторяем без него, JSON в тексте
+                    // ответа тоже поддержан.
+                    guard case .status(let code, let detail) = error, code == 400 || code == 422,
+                          Self.looksLikeToolsRejection(detail) else { throw error }
+                    toolsEnabled = false
+                    reply = try await complete(systemExtra: systemExtra, extraTurns: [],
+                                               toolsEnabled: false)
+                }
             } catch let error as APIError {
                 if case .badResponse = error {
                     if executed > 0 || !finalText.isEmpty { break }
-                    lastError = "Модель ответила не тем, что ожидалось."
+                    // Показываем, что реально пришло, — без этого снова
+                    // пришлось бы гадать, почему «ответ не тот».
+                    lastError = "Шлюз вернул ответ, в котором нет ни текста, ни вызова инструмента.\n\nПришло: " + (lastRawSnippet ?? "пусто")
                     break
                 }
                 throw error
             }
+            lastRawSnippet = reply.raw.isEmpty ? nil : Self.snippet(reply.raw)
 
-            let parsed = AgentProtocol.parse(answer, workspace: workspace)
+            let parsed = AgentProtocol.parse(reply.text, workspace: workspace)
+            // нативные вызовы шлюза приоритетнее: текст в таком ответе
+            // обычно пустой или это просто комментарий к действию
+            var calls = reply.nativeCalls
+            if calls.isEmpty { calls = parsed.calls }
+            let prose = parsed.prose
 
-            if !parsed.prose.isEmpty {
-                finalText = parsed.prose
-                self.patch(at: position) { $0.text = finalText }
+            if !prose.isEmpty {
+                finalText = prose
+                self.patch(at: position) { $0.text = prose }
             }
 
-            if parsed.calls.isEmpty {
-                // Чистый текст без действий — нормальный финал.
-                // Но если модель обрезалась на полуслове, просим продолжить.
-                if finalText.isEmpty {
-                    nudges += 1
-                    transcript.append("СИСТЕМА: ответ пришёл пустым. Напиши, что ты сделал или собираешься сделать, обычным текстом.")
-                    if nudges > 2 { break }
-                    continue
-                }
-                if Self.looksTruncated(finalText) && nudges < 2 {
-                    nudges += 1
-                    transcript.append("СИСТЕМА: твой прошлый ответ оборвался на полуслове. Продолжи его и, если нужно, вызови инструмент.")
-                    continue
-                }
-                break
-            }
-            nudges = 0
+            guard !calls.isEmpty else { break }
 
             // выполняем ВСЕ вызовы из ответа
-            for call in parsed.calls {
+            turns.append(.assistantCalls(id: reply.id, calls: calls, text: prose))
+
+            var results: [WireMessage] = []
+            for call in calls {
                 try Task.checkCancellation()
                 let step = runner.perform(call)
                 executed += 1
@@ -415,10 +438,10 @@ final class AppStore: ObservableObject {
                 self.patch(at: position) { $0.steps.append(step) }
                 agentActivity = "\(step.title) \(step.target)"
 
-                transcript.append("ДЕЙСТВИЕ: \(call.tool) \(call.args["path"] ?? call.args["from"] ?? "")")
-                let budget = call.tool == "read" ? Self.feedbackLimit : 600
-                transcript.append("РЕЗУЛЬТАТ: " + runner.feedback(call, limit: budget))
+                let budget = call.tool == "read" || call.tool == "открыть" ? Self.feedbackLimit : 600
+                results.append(.toolResult(id: call.id, content: runner.feedback(call, limit: budget)))
             }
+            turns.append(contentsOf: results)
 
             // обновляем картину проекта для следующего круга
             systemExtra = AgentProtocol.systemPrompt(
@@ -444,46 +467,48 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// Шлюз ругается на поле tools / functions, а не на сам запрос.
+    static func looksLikeToolsRejection(_ detail: String?) -> Bool {
+        guard let text = detail?.lowercased() else { return false }
+        return text.contains("tool") || text.contains("function") || text.contains("unsupported")
+    }
+
     /// Сколько символов результата одного чтения отдаём модели.
     /// Раньше в один запрос уезжал весь файл целиком, и шлюз отвечал 400.
     private static let feedbackLimit = 4_000
 
-    /// Похоже, что ответ оборвался на полуслове.
-    static func looksTruncated(_ text: String) -> Bool {
-        let tail = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard tail.count > 40 else { return false }
-        guard let last = tail.last else { return false }
-        let closers: Set<Character> = [".", "!", "?", ":", ")", "]", "}", ">", "`", "…", "\"", "'", "*"]
-        return !closers.contains(last)
-    }
-
     /// Один запрос без стриминга: агенту нужен целый ответ, чтобы разобрать
-    /// блоки инструментов. Стриминг тут только мешает.
-    private func complete(systemExtra: String, extraTurns: [String]) async throws -> String {
+    /// вызовы. Стриминг тут только мешает — по кускам JSON не собрать.
+    private func complete(systemExtra: String, extraTurns: [WireMessage],
+                          toolsEnabled: Bool = true) async throws -> AgentReply {
         if demoMode || !settings.isConfigured {
-            return Demo.agentReply(hasProject: !(activeChat?.workspaceID.map {
+            let text = Demo.agentReply(hasProject: !(activeChat?.workspaceID.map {
                 WorkspaceService.fileCount($0) == 0
             } ?? true))
+            return AgentReply(text: text, raw: text, id: nil)
         }
 
         var turns = requestMessages(systemExtra: systemExtra, includeAssistantPlaceholder: false)
-        if !extraTurns.isEmpty {
-            turns.append(.text(role: "user", content: extraTurns.joined(separator: "\n")))
-        }
+        turns.append(contentsOf: extraTurns)
 
         tokensIn += Self.approxTokens(turns.map { message in
             if case .plain(let t) = message.content { return t }
             return "[вложение]"
         }.joined(separator: " "))
 
-        let payload = OpenAIRequest(
+        var payload = OpenAIRequest(
             model: settings.model,
             messages: turns,
             stream: false,
-            temperature: 0.4,
+            temperature: 0.3,
             max_tokens: 8_000
         )
-        var request = try buildRequest(payload)
+        if toolsEnabled { payload.tools = AgentProtocol.toolSpecs }
+        return try await sendCompletion(buildRequest(payload))
+    }
+
+    private func sendCompletion(_ request: URLRequest) async throws -> AgentReply {
+        var request = request
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -491,49 +516,114 @@ final class AppStore: ObservableObject {
         guard (200..<300).contains(http.statusCode) else {
             throw APIError.status(http.statusCode, String(data: data, encoding: .utf8))
         }
-
-        // Шлюзы ведут себя по-разному: один вернёт JSON, другой — поток SSE
-        // даже на stream:false, третий просто текст. Раньше мы понимали
-        // только первый вариант и падали с «неожиданный ответ шлюза».
-        let text = String(decoding: data, as: UTF8.self)
-        if let content = Self.extractContent(from: text), !content.isEmpty {
-            tokensOut += Self.approxTokens(content)
-            return content
-        }
-        throw APIError.badResponse
+        return Self.readReply(data)
     }
 
-    /// Достаём текст ответа из любого из трёх форматов.
-    static func extractContent(from raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+    /// Любой ответ шлюза → текст + нативные вызовы.
+    /// Нативные `tool_calls` важнее текста: если они есть, текст может быть
+    /// пустым, и это нормально.
+    static func readReply(_ data: Data) -> AgentReply {
+        let raw = String(decoding: data, as: UTF8.self)
+        var text = ""
+        var calls: [AgentProtocol.Call] = []
+        var id: String?
 
-        // 1. обычный JSON
-        if trimmed.hasPrefix("{"),
-           let data = trimmed.data(using: .utf8),
-           let decoded = try? JSONDecoder().decode(CompletionResponse.self, from: data) {
-            return decoded.choices.first?.message.content
+        if let value = jsonValue(raw) {
+            let found = digReply(value)
+            text = found.text
+            calls = found.calls
+            id = found.id
         }
 
-        // 2. поток SSE: собираем все delta.content
-        if trimmed.contains("data:") {
-            var out = ""
-            for line in trimmed.split(separator: "\n") {
-                let s = line.trimmingCharacters(in: .whitespaces)
-                guard s.hasPrefix("data:") else { continue }
-                let chunk = s.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                if chunk.isEmpty || chunk == "[DONE]" { continue }
-                guard let d = chunk.data(using: .utf8),
-                      let delta = try? JSONDecoder().decode(StreamChunk.self, from: d),
-                      let piece = delta.choices.first?.delta.content else { continue }
-                out += piece
+        // SSE: несколько `data:` строк, каждая может нести tool_calls
+        if text.isEmpty && calls.isEmpty && (raw.contains("data:") || raw.contains("event:")) {
+            var collected = ""
+            for line in raw.split(separator: "\n") {
+                var s = line.trimmingCharacters(in: .whitespaces)
+                if s.hasPrefix("data:") { s = String(s.dropFirst(5)).trimmingCharacters(in: .whitespaces) }
+                else if s.hasPrefix("event:") || s.hasPrefix(":") { continue }
+                if s.isEmpty || s == "[DONE]" { continue }
+                guard let value = jsonValue(s) else { continue }
+                let piece = digReply(value)
+                collected += piece.text
+                calls += piece.calls
+                if let cid = piece.id { id = cid }
             }
-            return out.isEmpty ? nil : out
+            text = collected
         }
 
-        // 3. голый текст (некоторые прокси так отвечают)
-        if !trimmed.hasPrefix("{") && !trimmed.hasPrefix("[") { return trimmed }
-        return nil
+        // совсем не JSON — считаем голым текстом
+        if text.isEmpty && calls.isEmpty && !raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") {
+            text = raw
+        }
+
+        if !text.isEmpty { return AgentReply(text: text, raw: raw, id: id, nativeCalls: calls) }
+        if !calls.isEmpty { return AgentReply(text: "", raw: raw, id: id, nativeCalls: calls) }
+        return AgentReply(text: "", raw: raw, id: id)
+    }
+
+    /// Достаём из дерева ответа текст, id и нативные вызовы.
+    static func digReply(_ value: Any) -> (text: String, calls: [AgentProtocol.Call], id: String?) {
+        var text = ""
+        var calls: [AgentProtocol.Call] = []
+        var id: String?
+
+        if let dict = value as? [String: Any] {
+            if let callID = dict["id"] as? String, callID.hasPrefix("chatcmpl") == false, id == nil {
+                id = callID
+            }
+            if let native = dict["tool_calls"] as? [[String: Any]] {
+                for item in native {
+                    if let call = AgentProtocol.jsonCall(from: item) { calls.append(call) }
+                }
+            }
+            if let fn = dict["function_call"] as? [String: Any] {
+                var merged = fn
+                merged["tool"] = fn["name"]
+                if let call = AgentProtocol.jsonCall(from: merged) { calls.append(call) }
+            }
+            // текст: content бывает строкой, массивом частей или null
+            for key in ["content", "text", "output_text"] {
+                if let piece = dict[key] as? String, !piece.isEmpty { text += piece }
+                else if let parts = dict[key] as? [Any] {
+                    for part in parts {
+                        if let s = part as? String { text += s }
+                        else if let d = part as? [String: Any], let s = d["text"] as? String { text += s }
+                    }
+                }
+            }
+            if text.isEmpty, let reasoning = dict["reasoning_content"] as? String, !reasoning.isEmpty {
+                text = reasoning
+            }
+            if calls.isEmpty && text.isEmpty {
+                for key in ["choices", "message", "delta", "data", "output", "result", "response", "candidates"] {
+                    guard let child = dict[key] else { continue }
+                    let inner = digReply(child)
+                    text += inner.text
+                    calls += inner.calls
+                    if id == nil, let cid = inner.id { id = cid }
+                }
+            }
+        } else if let array = value as? [Any] {
+            for child in array {
+                let inner = digReply(child)
+                text += inner.text
+                calls += inner.calls
+                if id == nil, let cid = inner.id { id = cid }
+            }
+        } else if let string = value as? String {
+            text = string
+        }
+        return (text, calls, id)
+    }
+
+    /// Короткий кусок сырого ответа — только чтобы понять, что пришло.
+    static func snippet(_ raw: String, limit: Int = 260) -> String {
+        let flat = raw
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return flat.count > limit ? String(flat.prefix(limit)) + "…" : flat
     }
 
     // ── Транспорт ────────────────────────────────────────────
@@ -631,7 +721,7 @@ final class AppStore: ObservableObject {
                 default: return "Шлюз ответил HTTP \(code)." + tail
                 }
             case .badResponse:
-                return "Неожиданный ответ шлюза."
+                return "Шлюз вернул ответ, из которого не удалось достать ни текст, ни вызов инструмента. Обычно помогает «Другая модель»: часть моделей на этом шлюзе отвечает не по формату."
             }
         }
         if let url = error as? URLError {
@@ -773,8 +863,48 @@ struct WireMessage: Encodable {
         }
     }
 
+    /// Служебные поля для tool-calling. В обычных сообщениях null и не мешают.
+    var tool_calls: [ToolCallPayload]?
+    var tool_call_id: String?
+
+    struct ToolCallPayload: Encodable {
+        let id: String
+        let type = "function"
+        let function: Function
+
+        struct Function: Encodable {
+            let name: String
+            let arguments: String
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case role, content, tool_calls, tool_call_id
+    }
+
     static func text(role: String, content: String) -> WireMessage {
         WireMessage(role: role, content: .plain(content))
+    }
+
+    /// Ответ ассистента с вызовами — то, что модель «сказала» в прошлом круге.
+    static func assistantCalls(id: String?, calls: [AgentProtocol.Call], text: String) -> WireMessage {
+        let payload = calls.map { call in
+            ToolCallPayload(
+                id: call.id,
+                function: .init(name: call.tool, arguments: call.argumentsJSON)
+            )
+        }
+        return WireMessage(
+            role: "assistant",
+            content: .plain(text),
+            tool_calls: payload.isEmpty ? nil : payload,
+            tool_call_id: nil
+        )
+    }
+
+    /// Результат выполнения инструмента.
+    static func toolResult(id: String, content: String) -> WireMessage {
+        WireMessage(role: "tool", content: .plain(content), tool_calls: nil, tool_call_id: id)
     }
 
     static func rich(role: String, text: String, attachments: [Attachment]) -> WireMessage {
@@ -804,6 +934,21 @@ struct OpenAIRequest: Encodable {
     /// Нужен агенту: ответ с файлом целиком в 1024 токена не влезает,
     /// модель обрывается на полуслове. Шлюз поле понимает, лишним не будет.
     var max_tokens: Int? = nil
+    /// Описание инструментов в формате OpenAI.
+    var tools: [ToolSpec]? = nil
+    var tool_choice: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case model, messages, stream, temperature, max_tokens, tools, tool_choice
+    }
+}
+
+/// Ответ шлюза в разобранном виде: текст, сырой JSON и нативные вызовы.
+struct AgentReply {
+    var text: String
+    var raw: String
+    var id: String?
+    var nativeCalls: [AgentProtocol.Call] = []
 }
 
 // ── Ответы шлюза ─────────────────────────────────────────────
