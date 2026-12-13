@@ -24,7 +24,38 @@ struct SettingsScreen: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack(alignment: .center, spacing: 12) {
+                        ZStack {
+                            Circle().fill(Theme.accent.opacity(0.16)).frame(width: 44, height: 44)
+                            Image(systemName: Icons.settings)
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(Theme.accent)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Настройки")
+                                .font(.system(size: 24, weight: .regular))
+                                .foregroundStyle(Theme.text)
+                            Text(store.settings.host.isEmpty ? "шлюз не выбран" : store.settings.host)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(Theme.textMute)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Button {
+                            store.flushSettings(); dismiss()
+                        } label: {
+                            Text("Готово")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                                .frame(height: 36)
+                                .background(Capsule().fill(Theme.accent))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.top, 6)
+
                     connectionSection
                     behaviorSection
                     appearanceSection
@@ -39,19 +70,29 @@ struct SettingsScreen: View {
                 .padding(.vertical, 14)
             }
             .scrollDismissesKeyboard(.interactively)
-            .background(Theme.bgSoft.ignoresSafeArea())
-            .navigationTitle("Настройки")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена") { store.flushSettings(); dismiss() }
-                        .foregroundStyle(Theme.textDim)
+            .background(AppBackground().ignoresSafeArea())
+            .navigationBarHidden(true)
+            .safeAreaInset(edge: .bottom) {
+                HStack(spacing: 10) {
+                    Button {
+                        store.flushSettings(); dismiss()
+                    } label: {
+                        Text("Отмена")
+                    }
+                    .buttonStyle(GhostButtonStyle())
+                    .frame(width: 120)
+
+                    Button {
+                        save()
+                    } label: {
+                        Label("Сохранить", systemImage: Icons.ok)
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Сохранить") { save() }
-                        .fontWeight(.semibold)
-                        .tint(Theme.accent)
-                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+                .background(.ultraThinMaterial)
             }
             .onDisappear { store.flushSettings() }
             .onAppear {
@@ -342,7 +383,7 @@ struct SettingsScreen: View {
 
     private var fieldBackground: some View {
         RoundedRectangle(cornerRadius: Theme.R.field, style: .continuous)
-            .fill(Color(hex: 0x0A0E15))
+            .fill(Theme.bgSoft)
             .overlay(
                 RoundedRectangle(cornerRadius: Theme.R.field, style: .continuous)
                     .strokeBorder(Theme.stroke, lineWidth: 1)
@@ -360,7 +401,7 @@ struct SettingsScreen: View {
                 .padding(13)
                 .background(
                     RoundedRectangle(cornerRadius: Theme.R.card, style: .continuous)
-                        .fill(Theme.panel.opacity(0.55))
+                        .fill(Theme.panel)
                         .overlay(
                             RoundedRectangle(cornerRadius: Theme.R.card, style: .continuous)
                                 .strokeBorder(Theme.strokeSoft, lineWidth: 1)

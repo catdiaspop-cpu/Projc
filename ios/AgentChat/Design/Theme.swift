@@ -8,33 +8,45 @@ import SwiftUI
 enum Theme {
 
     // ── Цвета ────────────────────────────────────────────────
-    // Матовый графит: чуть светлее и теплее чёрного, без «стеклянного» блеска.
-    static let bg        = Color(hex: 0x0C0E12)
-    static let bgSoft    = Color(hex: 0x121519)
-    static let panel     = Color(hex: 0x171B21)
-    static let panelHigh = Color(hex: 0x1E232B)
-    static let stroke    = Color(hex: 0x272D36)
-    static let strokeSoft = Color(hex: 0x1D222A)
+    // Почти чёрный графит с синей подсветкой снизу — спокойно, как в Gemini.
+    static let bg        = Color(hex: 0x050607)
+    static let bgSoft    = Color(hex: 0x0C0D10)
+    static let panel     = Color(hex: 0x16181D)
+    static let panelHigh = Color(hex: 0x21242B)
+    static let stroke    = Color(hex: 0x2C3038)
+    static let strokeSoft = Color(hex: 0x1E2127)
 
-    static let text      = Color(hex: 0xEDF0F4)
-    static let textDim   = Color(hex: 0x9BA5B4)
-    static let textMute  = Color(hex: 0x6B7480)
+    static let text      = Color(hex: 0xF3F5F8)
+    static let textDim   = Color(hex: 0xA8B0BC)
+    static let textMute  = Color(hex: 0x6E7683)
 
-    static let accent    = Color(hex: 0x7C8CF8)
-    static let accent2   = Color(hex: 0xB07CF5)
+    /// Акцент приложения — глубокий синий из Gemini, не фиолетовый неон.
+    static let accent    = Color(hex: 0x4C8DF6)
+    static let accent2   = Color(hex: 0x8B7CF6)
     static let mint      = Color(hex: 0x5AD392)
     static let amber     = Color(hex: 0xE8B44A)
     static let rose      = Color(hex: 0xF0737F)
 
+    /// Синее свечение снизу экрана — главный приём фона.
+    static let glow      = Color(hex: 0x2847A8)
+    static let glowSoft  = Color(hex: 0x1B3C86)
+
     static let accentGradient = LinearGradient(
-        colors: [Color(hex: 0x5B8CFF), Color(hex: 0xA855F7)],
+        colors: [Color(hex: 0x4C8DF6), Color(hex: 0x6B8CF8)],
         startPoint: .topLeading, endPoint: .bottomTrailing
     )
 
-    /// Пузырь пользователя: плотный, но без «неона».
+    /// Пузырь пользователя: синий, плотный, как «Сменить» в Gemini.
     static let userBubble = LinearGradient(
-        colors: [Color(hex: 0x3B4B8F), Color(hex: 0x4E3D82)],
-        startPoint: .topLeading, endPoint: .bottomTrailing
+        colors: [Color(hex: 0x2C4A9A), Color(hex: 0x25407F)],
+        startPoint: .top, endPoint: .bottom
+    )
+
+    /// Четырёхлучевая звезда-искра: градиент от синего к тёплому.
+    static let sparkGradient = LinearGradient(
+        colors: [Color(hex: 0x6FA8FF), Color(hex: 0xA78BFA),
+                 Color(hex: 0xF5A3C7), Color(hex: 0xF7C873)],
+        startPoint: .topTrailing, endPoint: .bottomLeading
     )
 
     static let orbGradient = AngularGradient(
@@ -205,5 +217,39 @@ extension View {
     /// Мягкая тень для «парящих» элементов
     func floatShadow(_ color: Color = .black, radius: CGFloat = 24, y: CGFloat = 10) -> some View {
         shadow(color: color.opacity(0.45), radius: radius, x: 0, y: y)
+    }
+}
+
+
+// ── Фон приложения ──────────────────────────────────────────
+/// Почти чёрный верх и мягкое синее свечение снизу — тот самый вид
+/// из Gemini, только без лишних пятен по центру.
+struct AppBackground: View {
+    var glow: Color = Theme.glow
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .bottom) {
+                Theme.bg
+
+                LinearGradient(
+                    colors: [.clear, glow.opacity(0.30), glow.opacity(0.55)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: geo.size.height * 0.48)
+                .blur(radius: 60)
+                .offset(y: geo.size.height * 0.06)
+
+                Circle()
+                    .fill(glow.opacity(0.35))
+                    .frame(width: geo.size.width * 1.1, height: geo.size.width * 0.7)
+                    .blur(radius: 130)
+                    .offset(y: geo.size.height * 0.12)
+            }
+            .ignoresSafeArea()
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
     }
 }

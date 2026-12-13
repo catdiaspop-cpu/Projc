@@ -4,138 +4,56 @@ import SwiftUI
 //  Мелкие детали интерфейса: орб, чипы, пузыри, «печатает».
 // ─────────────────────────────────────────────────────────────
 
-// ── Анимированный орб ───────────────────────────────────────
-//  Цельная сфера: без квадрата внутри, только мягкий свет,
-//  стеклянный блик и знак по центру.
+// ── Искра приложения ────────────────────────────────────────
+/// Четырёхлучевая звезда: тот самый знак из Gemini, но со своим градиентом.
+struct SparkShape: Shape {
+    /// 0 — мягкие лепестки, 1 — острые иглы
+    var sharpness: CGFloat = 0.62
+
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width, h = rect.height
+        let cx = w / 2, cy = h / 2
+        let pinch = (1 - sharpness) * 0.5
+
+        var p = Path()
+        p.move(to: CGPoint(x: cx, y: 0))
+        // вправо вниз, потом вправо вверх — четыре лепестка
+        p.addQuadCurve(to: CGPoint(x: w, y: cy),
+                       control: CGPoint(x: cx + w * pinch, y: cy - h * pinch))
+        p.addQuadCurve(to: CGPoint(x: cx, y: h),
+                       control: CGPoint(x: cx + w * pinch, y: cy + h * pinch))
+        p.addQuadCurve(to: CGPoint(x: 0, y: cy),
+                       control: CGPoint(x: cx - w * pinch, y: cy + h * pinch))
+        p.addQuadCurve(to: CGPoint(x: cx, y: 0),
+                       control: CGPoint(x: cx - w * pinch, y: cy - h * pinch))
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// Знак приложения: искра с цветным градиентом и мягким свечением.
 struct OrbView: View {
     var size: CGFloat = 96
     var tint: Color = Theme.accent
-    @State private var spin = false
-    @State private var float = false
     @State private var breathe = false
 
     var body: some View {
         ZStack {
-            // внешнее свечение
             Circle()
-                .fill(tint.opacity(0.5))
-                .frame(width: size * 0.9, height: size * 0.9)
-                .blur(radius: size * 0.28)
-                .opacity(breathe ? 0.75 : 0.45)
-                .animation(.easeInOut(duration: 4).repeatForever(autoreverses: true), value: breathe)
+                .fill(tint.opacity(0.28))
+                .frame(width: size * 0.95, height: size * 0.95)
+                .blur(radius: size * 0.3)
+                .opacity(breathe ? 0.9 : 0.5)
 
-            // сам шар: тёмная сфера с подсветкой сверху
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            Color(hex: 0x2A3B63),
-                            Color(hex: 0x141C2E),
-                            Color(hex: 0x080B12),
-                        ],
-                        center: .init(x: 0.32, y: 0.24),
-                        startRadius: 1,
-                        endRadius: size * 0.62
-                    )
-                )
-                .frame(width: size * 0.82, height: size * 0.82)
-                .overlay(
-                    // блик
-                    Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: [.white.opacity(0.22), .clear],
-                                startPoint: .topLeading,
-                                endPoint: .center
-                            )
-                        )
-                        .frame(width: size * 0.82, height: size * 0.82)
-                        .mask(
-                            Circle().frame(width: size * 0.82, height: size * 0.82)
-                        )
-                )
-                .overlay(
-                    Circle()
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [Color(hex: 0x4B6BD6).opacity(0.55), Color(hex: 0x1A2338).opacity(0.2)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1
-                        )
-                        .frame(width: size * 0.82, height: size * 0.82)
-                )
-
-            // вращающееся кольцо-градиент по краю сферы
-            Circle()
-                .trim(from: 0, to: 0.55)
-                .stroke(
-                    AngularGradient(
-                        colors: [
-                            Color(hex: 0x7DD3FC).opacity(0.9),
-                            Color(hex: 0x6E8BFF).opacity(0.7),
-                            Color(hex: 0xA855F7).opacity(0.85),
-                            Color(hex: 0x7DD3FC).opacity(0.0),
-                        ],
-                        center: .center
-                    ),
-                    style: StrokeStyle(lineWidth: size * 0.035, lineCap: .round)
-                )
-                .frame(width: size * 0.84, height: size * 0.84)
-                .rotationEffect(.degrees(spin ? 360 : 0))
-                .animation(.linear(duration: 7).repeatForever(autoreverses: false), value: spin)
-
-            // знак приложения
-            SpeechMark()
-                .fill(
-                    LinearGradient(
-                        colors: [Color(hex: 0xBFD0FF), .white],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .frame(width: size * 0.3, height: size * 0.3)
-                .shadow(color: tint.opacity(0.8), radius: size * 0.08)
+            SparkShape()
+                .fill(Theme.sparkGradient)
+                .frame(width: size * 0.62, height: size * 0.62)
+                .shadow(color: tint.opacity(0.5), radius: size * 0.12)
         }
         .frame(width: size, height: size)
-        .scaleEffect(breathe ? 1.03 : 0.99)
-        .offset(y: float ? -4 : 4)
-        .animation(.easeInOut(duration: 3.4).repeatForever(autoreverses: true), value: float)
-        .onAppear { spin = true; float = true; breathe = true }
-        .drawingGroup()
-    }
-}
-
-/// Пузырь с тремя точками — знак приложения, рисуется вектором.
-struct SpeechMark: Shape {
-    func path(in rect: CGRect) -> Path {
-        let w = rect.width, h = rect.height
-        var p = Path()
-        p.move(to: CGPoint(x: w * 0.5, y: 0))
-        p.addCurve(
-            to: CGPoint(x: w, y: h * 0.42),
-            control1: CGPoint(x: w * 0.22, y: 0),
-            control2: CGPoint(x: w, y: h * 0.16)
-        )
-        p.addCurve(
-            to: CGPoint(x: w * 0.42, y: h),
-            control1: CGPoint(x: w, y: h * 0.78),
-            control2: CGPoint(x: w * 0.7, y: h)
-        )
-        p.addLine(to: CGPoint(x: w * 0.22, y: h * 0.82))
-        p.addCurve(
-            to: CGPoint(x: 0, y: h * 0.42),
-            control1: CGPoint(x: w * 0.06, y: h * 0.74),
-            control2: CGPoint(x: 0, y: h * 0.6)
-        )
-        p.addCurve(
-            to: CGPoint(x: w * 0.5, y: 0),
-            control1: CGPoint(x: 0, y: h * 0.16),
-            control2: CGPoint(x: w * 0.22, y: 0)
-        )
-        p.closeSubpath()
-        return p
+        .scaleEffect(breathe ? 1.06 : 0.96)
+        .animation(.easeInOut(duration: 3.2).repeatForever(autoreverses: true), value: breathe)
+        .onAppear { breathe = true }
     }
 }
 
@@ -302,20 +220,50 @@ struct MessageBubble: View {
 
 // ── «Печатает» ──────────────────────────────────────────────
 struct TypingDots: View {
-    @State private var phase = 0
-    private let timer = Timer.publish(every: 0.32, on: .main, in: .common).autoconnect()
+    /// Три белые точки вращаются треугольником — «модель думает».
+    var size: CGFloat = 7
+    var dot: Color = Color(hex: 0xE9EDF3)
+
+    @State private var spin = false
+    @State private var pulse = false
 
     var body: some View {
-        HStack(spacing: 5) {
-            ForEach(0..<3) { i in
+        ZStack {
+            ForEach(0..<3, id: \.self) { i in
                 Circle()
-                    .fill(phase == i ? Theme.accent : Theme.textMute)
-                    .frame(width: 6, height: 6)
-                    .scaleEffect(phase == i ? 1.25 : 1)
-                    .animation(.easeInOut(duration: 0.2), value: phase)
+                    .fill(dot)
+                    .frame(width: size, height: size)
+                    .offset(y: -size * 0.95)
+                    .rotationEffect(.degrees(Double(i) * 120))
+                    .opacity(pulse ? 1 : 0.55)
+                    .scaleEffect(pulse ? 1 : 0.85)
             }
         }
-        .onReceive(timer) { _ in phase = (phase + 1) % 3 }
+        .frame(width: size * 3, height: size * 3)
+        .rotationEffect(.degrees(spin ? 360 : 0))
+        .animation(.linear(duration: 1.6).repeatForever(autoreverses: false), value: spin)
+        .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: pulse)
+        .onAppear { spin = true; pulse = true }
+    }
+}
+
+/// Точки в строку — для плашек «работаю…», где треугольник слишком крупный.
+struct MiniDots: View {
+    @State private var on = false
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(0..<3, id: \.self) { i in
+                Circle()
+                    .fill(Theme.textDim)
+                    .frame(width: 3.5, height: 3.5)
+                    .opacity(on ? 1 : 0.35)
+                    .animation(
+                        .easeInOut(duration: 0.5).repeatForever().delay(Double(i) * 0.15),
+                        value: on
+                    )
+            }
+        }
+        .onAppear { on = true }
     }
 }
 

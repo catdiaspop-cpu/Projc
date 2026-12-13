@@ -8,8 +8,7 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            Theme.bg.ignoresSafeArea()
-            LightField()
+            AppBackground()
 
             ChatScreen(
                 onSettings: { showSettings = true },
@@ -19,7 +18,7 @@ struct RootView: View {
             .environmentObject(store)
 
             if showChats {
-                DrawerOverlay(isOpen: $showChats)
+                DrawerOverlay(isOpen: $showChats, onSettings: { showSettings = true })
                     .transition(.move(edge: .leading).combined(with: .opacity))
                     .zIndex(2)
             }

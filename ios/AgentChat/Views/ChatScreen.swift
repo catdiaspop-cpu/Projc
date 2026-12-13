@@ -240,7 +240,7 @@ struct ChatScreen: View {
 }
 
 // ── Шапка ───────────────────────────────────────────────────
-/// Слева — чаты, в центре — модель и режим, справа — проект и создание.
+/// Как в Gemini: слева меню, в центре «модель ▾», справа — новая тема и профиль.
 struct TopBar: View {
     @EnvironmentObject private var store: AppStore
     let onChats: () -> Void
@@ -250,7 +250,6 @@ struct TopBar: View {
     private var live: Bool { store.settings.isConfigured || store.demoMode }
     private var isAgent: Bool { store.activeChat?.isAgent ?? false }
 
-    /// Компактный счётчик: 1.2k / 340.
     private var tokenLabel: String {
         func short(_ n: Int) -> String {
             n >= 1000 ? String(format: "%.1fk", Double(n) / 1000) : "\(n)"
@@ -259,91 +258,118 @@ struct TopBar: View {
     }
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 8) {
+            // меню / история
             Button(action: onChats) {
-                Image(systemName: Icons.chats)
-                    .font(.system(size: 15, weight: .semibold))
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Theme.textDim)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 40, height: 40)
                     .background(Circle().fill(Theme.panel))
-                    .overlay(Circle().strokeBorder(Theme.strokeSoft, lineWidth: 1))
             }
+            .buttonStyle(.plain)
 
-            Spacer(minLength: 0)
-
+            // модель
             Button(action: onSettings) {
-                HStack(spacing: 7) {
-                    StatusDot(on: live)
-                    Text(store.settings.model)
-                        .font(.system(size: 13.5, weight: .semibold))
+                HStack(spacing: 6) {
+                    Text(store.settings.model.isEmpty ? "модель" : store.settings.model)
+                        .font(.system(size: 15.5, weight: .medium))
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
-                        .layoutPriority(1)
-                    if store.isStreaming {
-                        Text("\(store.streamingSeconds)с")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(Theme.textMute)
-                    } else {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(Theme.textMute)
-                    }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.textMute)
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 36)
-                .background(
-                    Capsule().fill(Theme.panel)
-                        .overlay(Capsule().strokeBorder(Theme.strokeSoft, lineWidth: 1))
-                )
-                .overlay(alignment: .bottom) {
-                    if store.tokensIn + store.tokensOut > 0 {
-                        Text(tokenLabel)
-                            .font(.system(size: 8.5, design: .monospaced))
-                            .foregroundStyle(Theme.textMute)
-                            .offset(y: 11)
-                    }
+                .padding(.horizontal, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .overlay(alignment: .bottomLeading) {
+                if store.tokensIn + store.tokensOut > 0 {
+                    Text(tokenLabel)
+                        .font(.system(size: 8.5, design: .monospaced))
+                        .foregroundStyle(Theme.textMute)
+                        .offset(y: 9)
                 }
             }
 
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
 
             if isAgent {
                 Button(action: onProject) {
                     Image(systemName: Icons.folder)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Theme.accent)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 40, height: 40)
                         .background(Circle().fill(Theme.panel))
-                        .overlay(Circle().strokeBorder(Theme.strokeSoft, lineWidth: 1))
                 }
-            } else {
-                Button {
-                    Haptics.tap()
-                    store.setMode(.agent)
-                } label: {
-                    Image(systemName: Icons.agent)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.accent2)
-                        .frame(width: 36, height: 36)
-                        .background(Circle().fill(Theme.panel))
-                        .overlay(Circle().strokeBorder(Theme.strokeSoft, lineWidth: 1))
-                }
+                .buttonStyle(.plain)
             }
 
             Button {
                 Haptics.tap()
                 _ = store.newChat(mode: isAgent ? .agent : .chat)
             } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 14, weight: .semibold))
+                Image(systemName: Icons.newChat)
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(Theme.textDim)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 40, height: 40)
                     .background(Circle().fill(Theme.panel))
-                    .overlay(Circle().strokeBorder(Theme.strokeSoft, lineWidth: 1))
             }
+            .buttonStyle(.plain)
+
+            // профиль: статус подключения + настройки
+            Button(action: onSettings) {
+                ZStack {
+                    Circle()
+                        .fill(Theme.accent.opacity(live ? 1 : 0.28))
+                        .frame(width: 38, height: 38)
+                    Text(live ? "A" : "?")
+                        .font(.system(size: 16, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                }
+            }
+            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 10)
+    }
+}
+
+// ── Переключатель режима ────────────────────────────────────
+/// Две «таблетки» под полем ввода: обычный чат и агент с файлами.
+struct ModeSwitch: View {
+    @EnvironmentObject private var store: AppStore
+
+    var body: some View {
+        HStack(spacing: 0) {
+            pill("Чат", mode: .chat)
+            pill("Агент", mode: .agent)
+        }
+        .padding(3)
+        .background(Capsule().fill(Theme.panel.opacity(0.9)))
+        .overlay(Capsule().strokeBorder(Theme.strokeSoft, lineWidth: 1))
+    }
+
+    private func pill(_ title: String, mode: Chat.Mode) -> some View {
+        let active = (store.activeChat?.mode ?? .chat) == mode
+        return Button {
+            Haptics.tap()
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                if !store.isStreaming { store.setMode(mode) }
+            }
+        } label: {
+            Text(title)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(active ? .white : Theme.textDim)
+                .padding(.horizontal, 20)
+                .frame(height: 32)
+                .background(
+                    Capsule().fill(active ? Theme.panelHigh : .clear)
+                )
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -369,21 +395,24 @@ struct HeroBlock: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            OrbView(size: 96, tint: isAgent ? Theme.accent2 : Theme.accent)
-                .padding(.top, 14)
-                .padding(.bottom, 12)
+            Spacer(minLength: 40)
+
+            OrbView(size: 74, tint: isAgent ? Theme.accent2 : Theme.accent)
 
             Text(headline)
-                .font(.system(size: 25, weight: .bold, design: .rounded))
+                .font(.system(size: 30, weight: .regular))
                 .foregroundStyle(Theme.text)
                 .multilineTextAlignment(.center)
+                .padding(.top, 14)
 
             Text(subline)
                 .font(.system(size: 13.5))
                 .multilineTextAlignment(.center)
-                .foregroundStyle(Theme.textDim)
-                .padding(.top, 5)
-                .padding(.horizontal, 26)
+                .foregroundStyle(Theme.textMute)
+                .padding(.top, 6)
+                .padding(.horizontal, 30)
+
+            Spacer(minLength: 40)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -393,7 +422,7 @@ struct HeroBlock: View {
                 }
                 .padding(.horizontal, 4)
             }
-            .padding(.top, 18)
+            .padding(.bottom, 4)
 
             if isAgent {
                 HStack(spacing: 6) {
@@ -403,7 +432,7 @@ struct HeroBlock: View {
                         .font(.system(size: 10.5))
                 }
                 .foregroundStyle(Theme.textMute)
-                .padding(.top, 12)
+                .padding(.top, 8)
             }
 
             if !isAgent {
@@ -411,22 +440,19 @@ struct HeroBlock: View {
                     Haptics.tap()
                     onNewAgent()
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 7) {
                         Image(systemName: "sparkles")
-                            .font(.system(size: 12))
+                            .font(.system(size: 11.5))
                         Text("Режим агента: файлы и превью")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .medium))
                     }
-                    .foregroundStyle(Theme.text)
-                    .padding(.horizontal, 16)
-                    .frame(height: 42)
-                    .background(
-                        Capsule().fill(Theme.accent2.opacity(0.16))
-                            .overlay(Capsule().strokeBorder(Theme.accent2.opacity(0.4), lineWidth: 1))
-                    )
+                    .foregroundStyle(Theme.textDim)
+                    .padding(.horizontal, 14)
+                    .frame(height: 36)
+                    .background(Capsule().fill(Theme.panel).opacity(0.9))
                 }
                 .buttonStyle(.plain)
-                .padding(.top, 16)
+                .padding(.top, 10)
             }
 
             if !store.settings.isConfigured && !store.demoMode {
@@ -436,10 +462,11 @@ struct HeroBlock: View {
                         .foregroundStyle(Theme.textMute)
                 }
                 .buttonStyle(.plain)
-                .padding(.top, 14)
+                .padding(.top, 10)
             }
         }
         .frame(maxWidth: .infinity)
+        .frame(minHeight: 380)
     }
 
     private var headline: String {
@@ -490,16 +517,15 @@ struct Composer: View {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { showSources.toggle() }
                 } label: {
                     Image(systemName: showSources ? Icons.close : "plus")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 17, weight: .light))
                         .foregroundStyle(Theme.textDim)
                         .frame(width: 34, height: 34)
-                        .background(Circle().fill(Theme.panelHigh))
                         .rotationEffect(.degrees(showSources ? 90 : 0))
                 }
                 .buttonStyle(.plain)
                 .padding(.bottom, 2)
 
-                TextField(pending.isEmpty ? "Спроси что-нибудь…" : "Подпись к вложению…",
+                TextField(pending.isEmpty ? "Спросить AgentChat" : "Подпись к вложению…",
                           text: $draft, axis: .vertical)
                     .font(.system(size: store.settings.fontSize))
                     .foregroundStyle(Theme.text)
@@ -528,12 +554,11 @@ struct Composer: View {
                         onSend(draft)
                     } label: {
                         Image(systemName: "arrow.up")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(canSend ? .white : Theme.textMute)
+                            .frame(width: 38, height: 38)
                             .background(
-                                Circle().fill(Theme.accent)
-                                    .opacity(canSend ? 1 : 0.25)
+                                Circle().fill(canSend ? Theme.accent : Theme.panelHigh)
                             )
                     }
                     .buttonStyle(.plain)
@@ -541,20 +566,19 @@ struct Composer: View {
                     .transition(.scale.combined(with: .opacity))
                 }
             }
-            .padding(.leading, 12)
-            .padding(.trailing, 5)
-            .padding(.vertical, 5)
+            .padding(.leading, 10)
+            .padding(.trailing, 4)
+            .padding(.vertical, 4)
             .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(Theme.panel)
+                Capsule().fill(Theme.panel)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .strokeBorder(
-                                focused.wrappedValue ? Theme.accent.opacity(0.45) : Theme.strokeSoft,
-                                lineWidth: 1
-                            )
+                        Capsule().strokeBorder(
+                            focused.wrappedValue ? Theme.accent.opacity(0.5) : Theme.strokeSoft,
+                            lineWidth: 1
+                        )
                     )
             )
+            .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
             .animation(.easeOut(duration: 0.18), value: focused.wrappedValue)
             .animation(.spring(response: 0.28, dampingFraction: 0.8), value: store.isStreaming)
 
@@ -574,19 +598,19 @@ struct Composer: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            HStack(spacing: 5) {
-                Image(systemName: store.settings.isConfigured ? "lock.fill" : "sparkles")
-                    .font(.system(size: 9))
-                Text(store.settings.isConfigured
-                     ? "ключ на устройстве, запросы идут напрямую в шлюз"
-                     : "демо-режим: ответы генерируются на устройстве")
-                    .font(.system(size: 10.5))
+            HStack(spacing: 8) {
+                ModeSwitch()
+                Spacer(minLength: 0)
+                if !store.settings.isConfigured && !store.demoMode {
+                    Text("демо")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.textMute)
+                }
             }
-            .foregroundStyle(Theme.textMute)
-            .padding(.top, 6)
+            .padding(.top, 10)
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 6)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 4)
     }
 
     private func sourceButton(title: String, system: String, action: @escaping () -> Void) -> some View {
