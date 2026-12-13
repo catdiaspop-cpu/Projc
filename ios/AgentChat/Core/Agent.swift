@@ -225,6 +225,39 @@ enum AgentProtocol {
         return Call(tool: verb, args: ["path": path], raw: text)
     }
 
+    /// Один блок: заголовок с инструментом и аргументами + тело.
+    static func parseBlock(_ block: String) -> Call? {
+        let lines = block.split(separator: "\n", omittingEmptySubsequences: false)
+        guard let head = lines.first else { return nil }
+        var header = head.trimmingCharacters(in: .whitespaces)
+        // «tool: write path=…» тоже понимаем
+        if header.lowercased().hasPrefix("tool:") {
+            header = String(header.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+        }
+        guard !header.isEmpty else { return nil }
+
+        let parts = header.split(separator: " ", maxSplits: 1).map(String.init)
+        let tool = parts[0].lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+        guard isKnownTool(tool) else { return nil }
+        let rest = parts.count > 1 ? parts[1] : ""
+
+        var args = parseArgs(rest)
+        let body = lines.dropFirst().joined(separator: "\n")
+        if !body.isEmpty {
+            if tool == "write" || tool == "записать" {
+                args["content"] = stripOuterFence(body)
+            } else if tool == "replace" || tool == "заменить" {
+                // тело вида: FIND\n---\nREPLACE
+                let halves = body.components(separatedBy: "\n---\n")
+                if halves.count > 1 {
+                    args["find"] = halves.first ?? ""
+                    args["replace"] = halves.dropFirst().joined(separator: "\n---\n")
+                }
+            }
+        }
+        return Call(tool: tool, args: args, raw: String(block))
+    }
+
     /// `path="src/a.js" content="..."` → словарь. Кавычки любые.
     static func parseArgs(_ raw: String) -> [String: String] {
         var out: [String: String] = [:]
@@ -373,7 +406,6 @@ struct AgentRunner {
         case "list", "список", "ls":
             let path = call.args["path"] ?? ""
             let items = WorkspaceService.list(workspaceID, path: path)
-            let text = items.map { $0.isDirectory ? $0.name + "/" : $0.name }.joined(separator: ", ")
             return .init(kind: .list, target: path.isEmpty ? "корень" : path,
                          result: items.isEmpty ? "пусто" : "\(items.count) объектов")
 
