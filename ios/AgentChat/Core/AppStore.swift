@@ -306,7 +306,7 @@ final class AppStore: ObservableObject {
             model: settings.model,
             messages: requestMessages(systemExtra: nil),
             stream: true,
-            temperature: store.settings.temperature
+            temperature: settings.temperature
         )
         let request = try buildRequest(payload)
         tokensIn += Self.approxTokens(payload.messages.map { message in
@@ -331,9 +331,9 @@ final class AppStore: ObservableObject {
             buffer += line + "\n"
             if line.hasPrefix("data:") { sawSSE = true }
             guard line.hasPrefix("data:") else { continue }
-            let chunk = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-            if chunk.isEmpty || chunk == "[DONE]" { continue }
-            let parsed = Self.digReply(Self.jsonValue(chunk) as Any)
+            let chunkText = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            if chunkText.isEmpty || chunkText == "[DONE]" { continue }
+            let parsed = Self.digReply(Self.jsonValue(chunkText) as Any)
             if !parsed.think.isEmpty {
                 let think = parsed.think
                 self.patch(at: position) { msg in
