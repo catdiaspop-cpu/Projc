@@ -617,6 +617,12 @@ final class AppStore: ObservableObject {
         return (text, calls, id)
     }
 
+    /// JSON из строки: объект, массив или одиночное значение.
+    static func jsonValue(_ raw: String) -> Any? {
+        guard let data = raw.data(using: .utf8) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+    }
+
     /// Короткий кусок сырого ответа — только чтобы понять, что пришло.
     static func snippet(_ raw: String, limit: Int = 260) -> String {
         let flat = raw

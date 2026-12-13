@@ -93,6 +93,14 @@ enum AgentProtocol {
         return Parsed(prose: stripJSON(calls.rawJSON, from: text), calls: calls.calls)
     }
 
+    static let knownTools: Set<String> = [
+        "read", "открыть", "write", "записать", "replace", "заменить",
+        "create", "создать", "mkdir", "delete", "удалить", "move", "переместить",
+        "list", "список", "ls", "run", "проверить", "note", "план",
+    ]
+
+    static func isKnownTool(_ tool: String) -> Bool { knownTools.contains(tool.lowercased()) }
+
     // ── JSON-вызовы ───────────────────────────────────────────
     /// Достаём вызовы из любого JSON-фрагмента ответа. Возвращаем и сам
     /// фрагмент, чтобы вырезать его из текста, который видит пользователь.
@@ -262,13 +270,18 @@ struct ToolSpec: Encodable {
     let function: Function
 
     init(name: String, description: String, parameters: [Property]) {
+        var properties: [String: Function.Parameters.Detail] = [:]
+        for parameter in parameters {
+            properties[parameter.name] = Function.Parameters.Detail(
+                type: "string",
+                description: parameter.description
+            )
+        }
         self.function = Function(
             name: name,
             description: description,
-            parameters: Parameters(
-                properties: Dictionary(uniqueKeysWithValues: parameters.map {
-                    ($0.name, Parameters.Detail(type: "string", description: $0.description))
-                }),
+            parameters: Function.Parameters(
+                properties: properties,
                 required: parameters.filter { $0.required }.map { $0.name }
             )
         )
