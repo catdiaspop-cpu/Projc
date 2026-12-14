@@ -83,11 +83,15 @@ final class PythonBridge: NSObject, ObservableObject, WKScriptMessageHandler, WK
     /// Возвращает то, что попало в console.log, плюс значение выражения.
     func runJS(_ code: String, timeout: TimeInterval = 20) async -> String {
         guard let view = webView else {
-            // WebView ещё не создан — поднимаем страницу без Pyodide
+            // WebView ещё не создан — поднимаем лёгкую страницу без Pyodide
             let fresh = makeWebView()
             webView = fresh
-            fresh.loadHTMLString("<!doctype html><html><body><script>window.webkit=window.webkit;</script></body></html>", baseURL: nil)
-            try? await Task.sleep(nanoseconds: 400_000_000)
+            fresh.loadHTMLString("<!doctype html><html><body></body></html>", baseURL: nil)
+            // ждём, пока страница реально загрузится (максимум 2 с)
+            for _ in 0..<20 {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                if !fresh.isLoading { break }
+            }
             return await runJS(code, timeout: timeout)
         }
         let id = UUID().uuidString

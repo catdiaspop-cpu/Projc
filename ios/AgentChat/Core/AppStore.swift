@@ -79,6 +79,10 @@ final class AppStore: ObservableObject {
            let decoded = try? JSONDecoder().decode([CustomTool].self, from: data) {
             customTools = decoded
         }
+        if let provider = loaded.providers.first(where: { $0.id == loaded.activeProviderID }),
+           !provider.models.isEmpty {
+            models = provider.models
+        }
         if loaded.isConfigured {
             Task { await refreshModels() }
         }

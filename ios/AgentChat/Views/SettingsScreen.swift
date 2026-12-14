@@ -495,20 +495,11 @@ struct SettingsScreen: View {
                         .lineLimit(1)
                 }
                 Spacer()
-                if !active && store.settings.providers.count > 1 {
-                    Button {
-                        Haptics.tap()
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            store.deleteProvider(provider.id)
-                        }
-                        syncFieldsFromStore()
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.textMute)
-                            .frame(width: 30, height: 30)
-                    }
-                    .buttonStyle(.plain)
+                if !active {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textMute.opacity(0.55))
+                        .frame(width: 26, height: 26)
                 }
             }
             .padding(.horizontal, 10)
@@ -519,6 +510,16 @@ struct SettingsScreen: View {
             )
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            if store.settings.providers.count > 1 && !active {
+                Button(role: .destructive) {
+                    withAnimation(.easeOut(duration: 0.18)) { store.deleteProvider(provider.id) }
+                    syncFieldsFromStore()
+                } label: {
+                    Label("Удалить провайдера", systemImage: "trash")
+                }
+            }
+        }
     }
 
     /// Поля формы после переключения провайдера.
