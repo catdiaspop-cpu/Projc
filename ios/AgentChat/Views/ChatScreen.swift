@@ -75,13 +75,17 @@ struct ChatScreen: View {
                             bubble(for: message)
                         }
                     }
-                    if let activity = store.agentActivity, store.isStreaming {
-                        HStack(spacing: 7) {
-                            MiniDots()
-                            Text(activity)
+                    // Один индикатор на ленту: белые точки + что происходит.
+                    // Раньше их было три (пузырь, think, шаги) — рябило.
+                    if store.isStreaming {
+                        HStack(spacing: 8) {
+                            TypingDots(size: 3.6)
+                                .frame(width: 18, height: 18)
+                            Text(store.agentActivity ?? "отвечает…")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(Theme.textMute)
                                 .lineLimit(1)
+                                .contentTransition(.opacity)
                             Spacer()
                         }
                         .padding(.horizontal, 6)
@@ -578,6 +582,21 @@ struct Composer: View {
                         .foregroundStyle(Theme.textDim)
                         .frame(width: 34, height: 34)
                         .rotationEffect(.degrees(showSources ? 90 : 0))
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 2)
+
+                // клавиатура: первое нажатие — открыть, второе — спрятать
+                Button {
+                    Haptics.tap()
+                    if focused.wrappedValue { focused.wrappedValue = false }
+                    else { focused.wrappedValue = true }
+                } label: {
+                    Image(systemName: focused.wrappedValue ? "keyboard.chevron.compact.down" : "keyboard")
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundStyle(focused.wrappedValue ? Theme.accent : Theme.textMute)
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .padding(.bottom, 2)

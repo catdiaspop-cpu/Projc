@@ -231,6 +231,11 @@ enum WorkspaceService {
         return total
     }
 
+    /// Путь проекта для передачи во внешний рантайм (Python-консоль).
+    static func absolutePath(_ workspaceID: String) -> String {
+        url(for: workspaceID).path
+    }
+
     static func isWebProject(_ workspaceID: String) -> Bool {
         let files = list(workspaceID)
         let names = Set(files.map { $0.name.lowercased() })

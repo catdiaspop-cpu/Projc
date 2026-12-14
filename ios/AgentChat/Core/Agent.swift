@@ -19,6 +19,10 @@ struct AgentStep: Identifiable, Codable, Equatable {
         case delegate
         /// размер и состав проекта
         case stats
+        /// запуск Python-кода
+        case python
+        /// пользовательский инструмент
+        case custom
     }
 
     var id = UUID()
@@ -43,6 +47,8 @@ struct AgentStep: Identifiable, Codable, Equatable {
         case .search: return "magnifyingglass"
         case .delegate: return "person.2.fill"
         case .stats: return "chart.pie"
+        case .python: return "terminal.fill"
+        case .custom: return "puzzlepiece.extension.fill"
         case .error: return "exclamationmark.triangle"
         }
     }
@@ -61,6 +67,8 @@ struct AgentStep: Identifiable, Codable, Equatable {
         case .search: return "нашёл"
         case .delegate: return "суб-агент"
         case .stats: return "проект"
+        case .python: return "python"
+        case .custom: return "инструмент"
         case .error: return "ошибка"
         }
     }
@@ -110,6 +118,7 @@ enum AgentProtocol {
         "create", "создать", "mkdir", "delete", "удалить", "move", "переместить",
         "list", "список", "ls", "run", "проверить", "note", "план",
         "search", "поиск", "grep", "stats", "статистика", "delegate", "субагент", "subagent",
+        "python", "py", "define_tool",
     ]
 
     static func isKnownTool(_ tool: String) -> Bool { knownTools.contains(tool.lowercased()) }
@@ -156,7 +165,10 @@ enum AgentProtocol {
         let rawName = (dict["tool"] as? String) ?? (dict["name"] as? String)
             ?? (item["tool"] as? String) ?? (item["name"] as? String) ?? ""
         let tool = rawName.lowercased().trimmingCharacters(in: .whitespaces)
-        guard isKnownTool(tool) else { return nil }
+        guard !tool.isEmpty, tool.count < 48 else { return nil }
+        // известные инструменты пропускаем сразу, остальные могут оказаться
+        // пользовательскими — их проверит AppStore по списку CustomTool
+        if !isKnownTool(tool) && !looksLikeToolName(tool) { return nil }
 
         var args: [String: String] = [:]
         for (key, value) in dict {
@@ -166,6 +178,14 @@ enum AgentProtocol {
         }
         let identifier = (item["id"] as? String) ?? (dict["id"] as? String) ?? UUID().uuidString
         return Call(tool: tool, args: args, raw: rawName, id: identifier)
+    }
+
+    /// Имя инструмента, заданное не нами: только латиница, цифры, _ и -
+    private static func looksLikeToolName(_ name: String) -> Bool {
+        let ok = name.unicodeScalars.allSatisfy { c in
+            (c.value >= 97 && c.value <= 122) || (c.value >= 48 && c.value <= 57) || c == "_" || c == "-"
+        }
+        return ok && name.count >= 2
     }
 
     /// Первый полноценный JSON-объект или массив в тексте.
@@ -237,6 +257,13 @@ enum AgentProtocol {
         ToolSpec(name: "delegate", description: "Поручить подзадачу суб-агенту: он прочитает файлы и вернёт короткий разбор или готовый код",
                  parameters: [.init(name: "task", description: "что именно должен сделать суб-агент", required: true),
                               .init(name: "path", description: "файл или папка, если важна конкретная часть", required: false)]),
+        ToolSpec(name: "python", description: "Выполнить Python-код и получить stdout/stderr. Подходит для расчётов, парсинга и работы с файлами",
+                 parameters: [.init(name: "code", description: "Python-код; print() уходит в результат", required: true)]),
+        ToolSpec(name: "define_tool", description: "Создать новый инструмент, который потом можно вызывать по имени. Тело — Python-код с аргументами в args",
+                 parameters: [.init(name: "name", description: "имя инструмента, латиницей без пробелов", required: true),
+                              .init(name: "description", description: "что делает инструмент", required: true),
+                              .init(name: "params", description: "имена аргументов через запятую", required: false),
+                              .init(name: "code", description: "Python-код инструмента, аргументы в args["имя"]", required: true)]),
     ]
 
     // ── Инструкция для модели ───────────────────────────────
@@ -257,6 +284,10 @@ enum AgentProtocol {
         5. Сайт = index.html со стилями внутри, чтобы превью открылось сразу.
         6. Большая подзадача (разобрать файл, придумать структуру, написать блок кода)
            — вызывай delegate: суб-агент вернёт выжимку, и ты не забьёшь себе контекст.
+        7. Считать, парсить, проверять данные — вызывай python. Код печатает результат
+           через print(), он вернётся тебе. Файлы проекта доступны по пути из поля «Файлы».
+        8. Если задача повторяется — создай свой инструмент через define_tool
+           (тело на Python, аргументы в args["имя"]) и вызывай его по имени.
         \(canRun ? "7. Превью можно проверить вызовом run." : "")
         """
     }
@@ -405,6 +436,19 @@ struct AgentRunner {
             return .init(kind: .delegate, target: String(task.prefix(48)),
                          result: "суб-агент работает…")
 
+        case "python", "py":
+            guard let code = call.args["code"], !code.isEmpty else {
+                return .init(kind: .error, target: "python", result: "не указан code")
+            }
+            return .init(kind: .python, target: String(code.split(separator: "\n").first ?? "").prefix(60),
+                         result: "выполняется…")
+
+        case "define_tool":
+            guard let name = call.args["name"], !name.isEmpty else {
+                return .init(kind: .error, target: "define_tool", result: "не указано имя")
+            }
+            return .init(kind: .custom, target: name, result: "инструмент создан")
+
         case "note", "план":
             return .init(kind: .note, target: "", result: call.raw.prefix(200).description)
 
@@ -446,6 +490,10 @@ struct AgentRunner {
             return hits.joined(separator: "\n")
         case "stats", "статистика":
             return "файлов: \(WorkspaceService.fileCount(workspaceID)), размер: \(Self.humanSize(WorkspaceService.totalSize(workspaceID)))"
+        case "python", "py":
+            return "результат python приходит отдельным шагом"
+        case "define_tool":
+            return "инструмент сохранён и доступен по имени"
         case "write", "записать", "replace", "заменить", "create", "создать", "delete", "удалить", "move", "переместить":
             let step = perform(call)
             return step.kind == .error ? "ОШИБКА: " + step.result : "ГОТОВО: " + step.result

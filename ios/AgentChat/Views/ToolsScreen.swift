@@ -1,8 +1,8 @@
 import SwiftUI
 
 // ─────────────────────────────────────────────────────────────
-//  «Возможности»: что умеет агент, какая модель у суб-агентов
-//  и как глубоко он копает. Один экран вместо простыни настроек.
+//  «Возможности»: встроенные и свои инструменты, модель
+//  суб-агентов, глубина работы и Python-консоль.
 // ─────────────────────────────────────────────────────────────
 
 struct ToolsScreen: View {
@@ -10,8 +10,9 @@ struct ToolsScreen: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var showModels = false
+    @State private var showConsole = false
 
-    private struct Tool: Identifiable {
+    private struct Builtin: Identifiable {
         let id = UUID()
         let icon: String
         let title: String
@@ -19,19 +20,23 @@ struct ToolsScreen: View {
         let tint: Color
     }
 
-    private let tools: [Tool] = [
+    private let builtins: [Builtin] = [
         .init(icon: "folder.fill", title: "Файлы проекта",
               detail: "создать, прочитать, переписать, переименовать, удалить", tint: Theme.mint),
         .init(icon: "magnifyingglass", title: "Поиск по проекту",
               detail: "находит строку во всех файлах и показывает номер строки", tint: Theme.accent),
         .init(icon: "square.and.pencil", title: "Точечные правки",
-              detail: "replace меняет только нужный фрагмент, не ломая остальное", tint: Theme.accent),
+              detail: "replace меняет только нужный фрагмент", tint: Theme.accent),
+        .init(icon: "terminal.fill", title: "Python-консоль",
+              detail: "считает, парсит, проверяет данные; код возвращает stdout", tint: Theme.amber),
+        .init(icon: "puzzlepiece.extension.fill", title: "Свои инструменты",
+              detail: "агент создаёт инструмент на Python и вызывает его по имени", tint: Theme.accent2),
         .init(icon: "person.2.fill", title: "Суб-агенты",
               detail: "отдельный исполнитель читает файлы и возвращает выжимку", tint: Theme.accent2),
         .init(icon: "chart.pie", title: "Статистика",
               detail: "сколько файлов и сколько места занимает проект", tint: Theme.amber),
         .init(icon: "play.rectangle.fill", title: "Превью",
-              detail: "index.html открывается сразу, с локальными стилями и скриптами", tint: Theme.rose),
+              detail: "index.html открывается сразу, со стилями и скриптами", tint: Theme.rose),
     ]
 
     var body: some View {
@@ -39,7 +44,9 @@ struct ToolsScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     header
-                    toolsCard
+                    builtinsCard
+                    pythonCard
+                    customToolsCard
                     subagentCard
                     depthCard
                 }
@@ -55,6 +62,9 @@ struct ToolsScreen: View {
                         .tint(Theme.accent)
                 }
             }
+            .sheet(isPresented: $showConsole) {
+                ConsoleScreen().environmentObject(store)
+            }
         }
     }
 
@@ -63,7 +73,7 @@ struct ToolsScreen: View {
             Text("Возможности")
                 .font(.system(size: 26, weight: .regular))
                 .foregroundStyle(Theme.text)
-            Text("Агент работает с файлами на устройстве: сам читает проект, правит файлы и показывает результат в превью.")
+            Text("Агент сам читает проект, правит файлы, запускает Python и учится новым инструментам. Всё на устройстве.")
                 .font(.system(size: 12.5))
                 .foregroundStyle(Theme.textMute)
                 .fixedSize(horizontal: false, vertical: true)
@@ -71,9 +81,9 @@ struct ToolsScreen: View {
         .padding(.top, 4)
     }
 
-    private var toolsCard: some View {
+    private var builtinsCard: some View {
         VStack(spacing: 0) {
-            ForEach(Array(tools.enumerated()), id: \.element.id) { index, tool in
+            ForEach(Array(builtins.enumerated()), id: \.element.id) { index, tool in
                 HStack(alignment: .top, spacing: 11) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -100,23 +110,142 @@ struct ToolsScreen: View {
                 }
                 .padding(.vertical, 10)
 
-                if index < tools.count - 1 {
+                if index < builtins.count - 1 {
                     Divider().overlay(Theme.strokeSoft).padding(.leading, 43)
                 }
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 4)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.R.card, style: .continuous)
-                .fill(Theme.panel)
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.R.card, style: .continuous)
-                        .strokeBorder(Theme.strokeSoft, lineWidth: 1)
-                )
-        )
+        .background(card)
     }
 
+    // ── Python ──────────────────────────────────────────────
+    private var pythonCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 9) {
+                Image(systemName: "terminal.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.amber)
+                Text("Python-консоль")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.text)
+                Spacer()
+                engineBadge
+            }
+
+            Text("Код выполняется на устройстве (Pyodide в WebView). Движок скачивается один раз, потом работает без сети.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.textMute)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                Button {
+                    Haptics.tap()
+                    store.console = []
+                    Task { await store.python.ensureEngine() }
+                } label: {
+                    Label("Установить движок", systemImage: "arrow.down.circle")
+                }
+                .buttonStyle(GhostButtonStyle())
+                .disabled(store.python.loading)
+
+                Button {
+                    Haptics.tap()
+                    showConsole = true
+                } label: {
+                    Label("Открыть консоль", systemImage: "chevron.left.forwardslash.chevron.right")
+                }
+                .buttonStyle(PrimaryButtonStyle())
+            }
+
+            if let error = store.python.lastError {
+                Text(error)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.rose)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14)
+        .background(card)
+    }
+
+    private var engineBadge: some View {
+        let ready = store.python.ready
+        let loading = store.python.loading
+        return HStack(spacing: 5) {
+            Circle()
+                .fill(ready ? Theme.mint : (loading ? Theme.amber : Theme.textMute))
+                .frame(width: 6, height: 6)
+            Text(ready ? "готов" : (loading ? "загружается…" : "не установлен"))
+                .font(.system(size: 10.5))
+                .foregroundStyle(Theme.textMute)
+        }
+    }
+
+    // ── Свои инструменты ────────────────────────────────────
+    private var customToolsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 9) {
+                Image(systemName: "puzzlepiece.extension.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.accent2)
+                Text("Свои инструменты")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.text)
+                Spacer()
+                Text("\(store.customTools.count)")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(Theme.textMute)
+            }
+
+            if store.customTools.isEmpty {
+                Text("Пока пусто. Попроси агента: «сделай инструмент word_count, который считает слова» — и он появится здесь.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.textMute)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ForEach(store.customTools) { tool in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(tool.name)
+                                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(Theme.text)
+                            Text(tool.description)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Theme.textMute)
+                                .lineLimit(2)
+                            if !tool.params.isEmpty {
+                                Text("args: " + tool.params.joined(separator: ", "))
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(Theme.textMute.opacity(0.8))
+                            }
+                        }
+                        Spacer()
+                        Button {
+                            Haptics.tap()
+                            withAnimation(.easeOut(duration: 0.2)) { store.deleteCustomTool(tool) }
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.textMute)
+                                .frame(width: 30, height: 30)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Theme.bgSoft)
+                    )
+                }
+            }
+        }
+        .padding(14)
+        .background(card)
+    }
+
+    // ── Модель суб-агентов ──────────────────────────────────
     private var subagentCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 9) {
@@ -188,14 +317,7 @@ struct ToolsScreen: View {
             }
         }
         .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.R.card, style: .continuous)
-                .fill(Theme.panel)
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.R.card, style: .continuous)
-                        .strokeBorder(Theme.strokeSoft, lineWidth: 1)
-                )
-        )
+        .background(card)
     }
 
     private func modelRow(_ title: String, value: String) -> some View {
@@ -229,6 +351,7 @@ struct ToolsScreen: View {
         .buttonStyle(.plain)
     }
 
+    // ── Глубина работы ──────────────────────────────────────
     private var depthCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -248,14 +371,16 @@ struct ToolsScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.R.card, style: .continuous)
-                .fill(Theme.panel)
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.R.card, style: .continuous)
-                        .strokeBorder(Theme.strokeSoft, lineWidth: 1)
-                )
-        )
+        .background(card)
+    }
+
+    private var card: some View {
+        RoundedRectangle(cornerRadius: Theme.R.card, style: .continuous)
+            .fill(Theme.panel)
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.R.card, style: .continuous)
+                    .strokeBorder(Theme.strokeSoft, lineWidth: 1)
+            )
     }
 
     private var roundsBinding: Binding<Double> {
@@ -267,5 +392,119 @@ struct ToolsScreen: View {
                 store.settings = next
             }
         )
+    }
+}
+
+// ── Python-консоль ──────────────────────────────────────────
+/// Ручной запуск кода и история: видно, что именно делал агент.
+struct ConsoleScreen: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var code = "print('Привет из Python!')"
+    @State private var running = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(store.console.reversed()) { entry in
+                            entryView(entry)
+                        }
+                        if store.console.isEmpty {
+                            Text("Пусто. Напиши код ниже или попроси агента посчитать что-нибудь.")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(Theme.textMute)
+                                .padding(.top, 30)
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .padding(14)
+                }
+
+                VStack(spacing: 8) {
+                    TextEditor(text: $code)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(Theme.text)
+                        .scrollContentBackground(.hidden)
+                        .padding(10)
+                        .frame(height: 120)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(Theme.panel)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(Theme.strokeSoft, lineWidth: 1)
+                                )
+                        )
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+
+                    Button {
+                        Task { await run() }
+                    } label: {
+                        HStack(spacing: 7) {
+                            if running {
+                                ProgressView().tint(.white).scaleEffect(0.8)
+                            } else {
+                                Image(systemName: "play.fill").font(.system(size: 12))
+                            }
+                            Text(running ? "Выполняю…" : "Выполнить")
+                        }
+                    }
+                    .buttonStyle(PrimaryButtonStyle(enabled: !running))
+                    .disabled(running)
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 10)
+            }
+            .background(AppBackground().ignoresSafeArea())
+            .navigationTitle("Python")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть") { dismiss() }.foregroundStyle(Theme.textDim)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Очистить") { store.console = [] }.foregroundStyle(Theme.textDim)
+                }
+            }
+        }
+    }
+
+    private func entryView(_ entry: ConsoleEntry) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(entry.code.trimmingCharacters(in: .whitespacesAndNewlines))
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(Theme.textDim)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: entry.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(entry.ok ? Theme.mint : Theme.amber)
+                    .padding(.top, 2)
+                Text(entry.output)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(entry.ok ? Theme.text : Theme.rose)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Theme.panel)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Theme.strokeSoft, lineWidth: 1)
+                )
+        )
+    }
+
+    private func run() async {
+        running = true
+        defer { running = false }
+        _ = await store.runConsole(code)
     }
 }

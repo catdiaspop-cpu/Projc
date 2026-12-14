@@ -99,7 +99,9 @@ struct ThinkBlock: View {
             } label: {
                 HStack(spacing: 7) {
                     if live {
-                        TypingDots(size: 4.2)
+                        Image(systemName: "brain")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Theme.textMute)
                             .frame(width: 16, height: 16)
                     } else {
                         Image(systemName: "brain")
@@ -187,11 +189,9 @@ struct MessageBubble: View {
                         .shadow(color: .black.opacity(0.3), radius: 12, y: 5)
                 } else {
                     if message.isEmpty && streaming && message.steps.isEmpty {
-                        // пока модель молчит — только три точки, без плашки:
-                        // пустой блок выглядел как сломанный интерфейс
-                        TypingDots(size: 4.5)
-                            .frame(width: 22, height: 22)
-                            .padding(.vertical, 4)
+                        // Никаких точек здесь: индикатор один на всю ленту
+                        // (см. ProgressRow в ChatScreen), иначе их было три штуки.
+                        EmptyView()
                     } else {
                         VStack(alignment: .leading, spacing: 10) {
                             if !message.thinking.isEmpty || message.thinkSeconds > 0 || (streaming && message.isEmpty) {
@@ -312,7 +312,7 @@ struct MessageBubble: View {
 // ── «Печатает» ──────────────────────────────────────────────
 struct TypingDots: View {
     /// Три белые точки вращаются треугольником — «модель думает».
-    var size: CGFloat = 5
+    var size: CGFloat = 4
     var dot: Color = .white
 
     @State private var spin = false
@@ -433,7 +433,6 @@ struct AgentStepsView: View {
                     }
                     if live {
                         HStack(spacing: 6) {
-                            MiniDots()
                             Text("работаю…")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(Theme.textMute)
@@ -462,7 +461,10 @@ struct AgentStepsView: View {
                 .fill(Theme.accent2.opacity(0.16))
                 .frame(width: 24, height: 24)
             if live {
-                ProgressView().tint(Theme.accent2).scaleEffect(0.5)
+                Image(systemName: "wrench.and.screwdriver.fill")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Theme.accent2)
+                    .opacity(0.8)
             } else {
                 Image(systemName: hasError ? "exclamationmark.triangle.fill" : "wrench.and.screwdriver.fill")
                     .font(.system(size: 10.5, weight: .semibold))
@@ -507,7 +509,8 @@ struct AgentStepsView: View {
     }()
 
     private var counts: [String] {
-        let kinds: [AgentStep.Kind] = [.write, .edit, .create, .read, .delete, .list]
+        let kinds: [AgentStep.Kind] = [.write, .edit, .create, .read, .delete, .list,
+                                       .search, .stats, .python, .delegate, .custom]
         return kinds.compactMap { kind in
             let n = steps.filter { $0.kind == kind }.count
             guard n > 0 else { return nil }
@@ -518,6 +521,11 @@ struct AgentStepsView: View {
             case .read: return "прочитано \(n)"
             case .delete: return "удалено \(n)"
             case .list: return "просмотров \(n)"
+            case .python: return "python \(n)"
+            case .delegate: return "суб-агент \(n)"
+            case .custom: return "свой инструмент \(n)"
+            case .search: return "поиск \(n)"
+            case .stats: return "статистика \(n)"
             default: return nil
             }
         }
@@ -540,8 +548,9 @@ struct AgentStepsView: View {
         switch kind {
         case .error, .delete: return Theme.rose
         case .write, .create: return Theme.mint
-        case .edit: return Theme.accent
-        case .run: return Theme.amber
+        case .edit, .search: return Theme.accent
+        case .run, .stats, .python: return Theme.amber
+        case .delegate, .custom: return Theme.accent2
         default: return Theme.textDim
         }
     }

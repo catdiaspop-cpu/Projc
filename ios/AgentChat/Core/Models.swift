@@ -125,6 +125,28 @@ struct Settings: Codable, Equatable {
     }
 }
 
+// ── Пользовательский инструмент ─────────────────────────────
+/// Инструмент, который агент (или пользователь) описал сам.
+/// Тело — Python-код; аргументы приходят в переменной `args`.
+struct CustomTool: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var name: String
+    var description: String
+    /// имена аргументов
+    var params: [String] = []
+    /// Python-код. Внутри доступны `args` (dict) и `print` → stdout.
+    var code: String
+}
+
+// ── Запись консоли ───────────────────────────────────────────
+struct ConsoleEntry: Identifiable, Equatable {
+    var id = UUID()
+    var date = Date()
+    var code: String
+    var output: String
+    var ok: Bool
+}
+
 // ── Модели шлюза ─────────────────────────────────────────────
 enum KnownModels {
     /// Список по умолчанию, пока не спросили /v1/models.

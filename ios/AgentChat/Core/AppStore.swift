@@ -28,6 +28,12 @@ final class AppStore: ObservableObject {
     /// Приблизительный расход токенов за сессию: запросы и ответы.
     @Published var tokensIn = 0
     @Published var tokensOut = 0
+    /// Инструменты, которые агент (или пользователь) сделал сам.
+    @Published var customTools: [CustomTool] = []
+    /// История python-консоли: что запускали и что вышло.
+    @Published var console: [ConsoleEntry] = []
+    /// Движок Python внутри WKWebView (Pyodide).
+    let python = PythonBridge.shared
     /// Последние символы сырого ответа шлюза — для честной ошибки.
     private var lastRawSnippet: String?
     /// Сколько секунд занял последний ответ — для плашки «think».
@@ -44,6 +50,7 @@ final class AppStore: ObservableObject {
         static let active = "agentchat.active.v2"
         static let cfg = "agentchat.settings.v2"
         static let keychainAccount = "agentrouter-key"
+        static let tools = "agentchat.tools.v1"
     }
 
     init() {
@@ -67,6 +74,10 @@ final class AppStore: ObservableObject {
         if chats.isEmpty { _ = newChat(mode: .chat) }
         if activeChatID == nil { activeChatID = chats.first?.id }
 
+        if let data = UserDefaults.standard.data(forKey: Keys.tools),
+           let decoded = try? JSONDecoder().decode([CustomTool].self, from: data) {
+            customTools = decoded
+        }
         if loaded.isConfigured {
             Task { await refreshModels() }
         }
@@ -467,8 +478,7 @@ final class AppStore: ObservableObject {
             for call in calls {
                 try Task.checkCancellation()
 
-                // суб-агент: отдельный запрос своей моделью, со своим кругом.
-                // Основной агент получает от него только выжимку.
+                // ── суб-агент ── отдельный запрос своей моделью
                 if call.tool == "delegate" || call.tool == "субагент" || call.tool == "subagent" {
                     let task = call.args["task"] ?? call.args["prompt"] ?? ""
                     agentActivity = "суб-агент: " + String(task.prefix(30))
@@ -481,6 +491,81 @@ final class AppStore: ObservableObject {
                     )
                     self.patch(at: position) { $0.steps.append(step) }
                     results.append(.toolResult(id: call.id, content: brief))
+                    continue
+                }
+
+                // ── python-консоль ── выполняем в WKWebView через Pyodide
+                if call.tool == "python" || call.tool == "py" {
+                    let code = call.args["code"] ?? call.args["source"] ?? ""
+                    guard !code.isEmpty else {
+                        let step = AgentStep(kind: .error, target: "python", result: "не указан code")
+                        self.patch(at: position) { $0.steps.append(step) }
+                        results.append(.toolResult(id: call.id, content: "ОШИБКА: не указан code"))
+                        continue
+                    }
+                    agentActivity = "python: " + String(code.split(separator: "\n").first ?? "").prefix(40)
+                    let output = await python.run(code)
+                    executed += 1
+                    let firstLine = output.split(separator: "\n").first.map(String.init) ?? "готово"
+                    let step = AgentStep(
+                        kind: .python,
+                        target: String(code.split(separator: "\n").first ?? "python").prefix(48),
+                        result: output.hasPrefix("ОШИБКА") ? "ошибка" : String(firstLine.prefix(48))
+                    )
+                    self.patch(at: position) { $0.steps.append(step) }
+                    appendConsole(code: code, output: output, ok: !output.hasPrefix("ОШИБКА"))
+                    results.append(.toolResult(id: call.id, content: Self.clip(output, 4_000)))
+                    continue
+                }
+
+                // ── создание своего инструмента ──
+                if call.tool == "define_tool" {
+                    let name = (call.args["name"] ?? "").lowercased().trimmingCharacters(in: .whitespaces)
+                    let code = call.args["code"] ?? ""
+                    guard !name.isEmpty else {
+                        let step = AgentStep(kind: .error, target: "define_tool", result: "не указано имя")
+                        self.patch(at: position) { $0.steps.append(step) }
+                        results.append(.toolResult(id: call.id, content: "ОШИБКА: не указано имя"))
+                        continue
+                    }
+                    guard !code.isEmpty, !AgentProtocol.isKnownTool(name) else {
+                        let step = AgentStep(kind: .error, target: name,
+                                             result: AgentProtocol.isKnownTool(name) ? "имя занято" : "нет кода")
+                        self.patch(at: position) { $0.steps.append(step) }
+                        results.append(.toolResult(id: call.id, content: "ОШИБКА: имя занято или нет кода"))
+                        continue
+                    }
+                    let params = (call.args["params"] ?? "")
+                        .split(separator: ",")
+                        .map { $0.trimmingCharacters(in: .whitespaces) }
+                        .filter { !$0.isEmpty }
+                    let tool = CustomTool(
+                        name: name,
+                        description: call.args["description"] ?? "пользовательский инструмент",
+                        params: params,
+                        code: code
+                    )
+                    upsertCustomTool(tool)
+                    executed += 1
+                    let step = AgentStep(kind: .custom, target: name, result: "инструмент создан")
+                    self.patch(at: position) { $0.steps.append(step) }
+                    results.append(.toolResult(id: call.id, content: "ГОТОВО: инструмент \(name) доступен по имени"))
+                    continue
+                }
+
+                // ── вызов пользовательского инструмента ──
+                if let custom = customTools.first(where: { $0.name == call.tool }) {
+                    agentActivity = "инструмент: " + custom.name
+                    let output = await runCustomTool(custom, args: call.args)
+                    executed += 1
+                    let firstLine = output.split(separator: "\n").first.map(String.init) ?? "готово"
+                    let step = AgentStep(
+                        kind: .custom,
+                        target: custom.name,
+                        result: output.hasPrefix("ОШИБКА") ? firstLine : String(firstLine.prefix(48))
+                    )
+                    self.patch(at: position) { $0.steps.append(step) }
+                    results.append(.toolResult(id: call.id, content: Self.clip(output, 4_000)))
                     continue
                 }
 
@@ -573,6 +658,82 @@ final class AppStore: ObservableObject {
         return answer.count > 2_500 ? String(answer.prefix(2_500)) + "\n… (сокращено)" : answer
     }
 
+    // ── Свои инструменты и консоль ───────────────────────────
+    /// Все инструменты для запроса: встроенные + созданные агентом.
+    var allToolSpecs: [ToolSpec] {
+        var specs = AgentProtocol.toolSpecs
+        for tool in customTools {
+            specs.append(
+                ToolSpec(
+                    name: tool.name,
+                    description: tool.description.isEmpty ? "пользовательский инструмент" : tool.description,
+                    parameters: tool.params.map { .init(name: $0, description: nil, required: false) }
+                )
+            )
+        }
+        return specs
+    }
+
+    func upsertCustomTool(_ tool: CustomTool) {
+        if let index = customTools.firstIndex(where: { $0.name == tool.name }) {
+            customTools[index] = tool
+        } else {
+            customTools.append(tool)
+        }
+        persistTools()
+    }
+
+    func deleteCustomTool(_ tool: CustomTool) {
+        customTools.removeAll { $0.id == tool.id }
+        persistTools()
+    }
+
+    private func persistTools() {
+        if let data = try? JSONEncoder().encode(customTools) {
+            UserDefaults.standard.set(data, forKey: Keys.tools)
+        }
+    }
+
+    private func appendConsole(code: String, output: String, ok: Bool) {
+        console.append(ConsoleEntry(code: code, output: output, ok: ok))
+        if console.count > 60 { console.removeFirst(console.count - 60) }
+    }
+
+    /// Вызов пользовательского инструмента: его Python-код получает `args`
+    /// (dict) и позицию проекта в `project_dir`.
+    private func runCustomTool(_ tool: CustomTool, args: [String: String]) async -> String {
+        let jsArgs = (try? JSONSerialization.data(withJSONObject: args, options: [.sortedKeys]))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let dir = WorkspaceService.absolutePath(activeChat?.workspaceID ?? "")
+        let wrapped = """
+        project_dir = \(Self.pythonString(dir))
+        args = \(jsArgs)
+        \(tool.code)
+        """
+        let output = await python.run(wrapped)
+        return output
+    }
+
+    /// Строка в виде Python-литерала (без экранирования Swift-кавычек).
+    static func pythonString(_ value: String) -> String {
+        let escaped = value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n")
+        return "\"\(escaped)\""
+    }
+
+    /// Ручной запуск из консоли (кнопка «выполнить»).
+    func runConsole(_ code: String) async -> String {
+        let output = await python.run(code)
+        appendConsole(code: code, output: output, ok: !output.hasPrefix("ОШИБКА"))
+        return output
+    }
+
+    static func clip(_ text: String, _ limit: Int) -> String {
+        text.count > limit ? String(text.prefix(limit)) + "\n… (сокращено)" : text
+    }
+
     /// Шлюз ругается на поле tools / functions, а не на сам запрос.
     static func looksLikeToolsRejection(_ detail: String?) -> Bool {
         guard let text = detail?.lowercased() else { return false }
@@ -610,7 +771,7 @@ final class AppStore: ObservableObject {
             temperature: settings.temperature,
             max_tokens: settings.maxTokens
         )
-        if toolsEnabled { payload.tools = AgentProtocol.toolSpecs }
+        if toolsEnabled { payload.tools = allToolSpecs }
         return try await sendCompletion(buildRequest(payload))
     }
 
