@@ -302,8 +302,9 @@ struct SettingsScreen: View {
             }
 
             field("Max output", hint: "предел ответа в токенах") {
-                HStack(spacing: 10) {
-                    ForEach([1_024, 2_048, 4_096, 8_192], id: \.self) { value in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                    ForEach([4_096, 8_192, 16_384, 32_768, 65_536, 128_000], id: \.self) { value in
                         let active = store.settings.maxTokens == value
                         Button {
                             Haptics.tap()
@@ -314,7 +315,7 @@ struct SettingsScreen: View {
                             Text(shortTokens(value))
                                 .font(.system(size: 12.5, weight: active ? .semibold : .regular, design: .monospaced))
                                 .foregroundStyle(active ? .white : Theme.textDim)
-                                .frame(maxWidth: .infinity)
+                                .frame(width: 62)
                                 .frame(height: 34)
                                 .background(
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -323,7 +324,11 @@ struct SettingsScreen: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    }
                 }
+                Text(maxTokensHint)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.textMute)
             }
         }
     }
@@ -336,7 +341,14 @@ struct SettingsScreen: View {
     }
 
     private func shortTokens(_ value: Int) -> String {
-        value >= 1000 ? "\(value / 1000)k" : "\(value)"
+        if value >= 1000 { return "\(value / 1000)k" }
+        return "\(value)"
+    }
+
+    /// Подсказка под ползунком: сколько это примерно знаков.
+    private var maxTokensHint: String {
+        let tokens = store.settings.maxTokens
+        return tokens >= 1000 ? "≈ \(tokens / 1000)k токенов ответа" : "\(tokens) токенов"
     }
 
     // ── Внешний вид ──────────────────────────────────────────
@@ -490,6 +502,11 @@ struct SettingsScreen: View {
         store.settings = next
         store.flushSettings()
         Haptics.success()
+        // ответ на 128k модель может не осилить — шлюз тогда ответит отказом.
+        // предупреждаем заранее, а не после ошибки.
+        if next.maxTokens > 32_768 && KnownModels.isWeakAtTools(next.model) {
+            note = "Модель \(next.model) может не поддержать такой большой ответ."
+        }
         dismiss()
     }
 

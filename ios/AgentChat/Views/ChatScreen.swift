@@ -12,6 +12,8 @@ struct ChatScreen: View {
     @State private var showFiles = false
     @State private var notice: String?
     @FocusState private var inputFocused: Bool
+    /// лента прижата к низу: только тогда следуем за новыми словами
+    @State private var atBottom = true
 
     let onSettings: () -> Void
     let onChats: () -> Void
@@ -64,6 +66,15 @@ struct ChatScreen: View {
     private var messageList: some View {
         ScrollViewReader { proxy in
             ScrollView {
+                // якорь: следим, доскроллена ли лента до низа
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: BottomOffsetKey.self,
+                        value: geo.frame(in: .named("feed")).maxY
+                    )
+                }
+                .frame(height: 0)
+
                 LazyVStack(spacing: store.settings.compactMode ? 8 : 14) {
                     if store.messages.isEmpty {
                         HeroBlock(onSuggestion: send, onNewAgent: { store.setMode(.agent) })
@@ -90,18 +101,55 @@ struct ChatScreen: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 10)
             }
+            .coordinateSpace(name: "feed")
             .scrollDismissesKeyboard(.interactively)
+            .onPreferenceChange(BottomOffsetKey.self) { bottom in
+                // «внизу» = до края меньше 120 pt. Пока пользователь листает
+                // вверх — не дёргаем ленту, даём читать и во время генерации.
+                atBottom = bottom < 200
+            }
             .onChange(of: store.messages.count) { _, _ in
+                guard atBottom else { return }
                 withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
             }
             .onChange(of: store.messages.last?.text) { _, _ in
-                withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                guard atBottom else { return }
+                withAnimation(.easeOut(duration: 0.16)) { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .onChange(of: store.messages.last?.steps.count ?? 0) { _, _ in
-                withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                guard atBottom else { return }
+                withAnimation(.easeOut(duration: 0.16)) { proxy.scrollTo("bottom", anchor: .bottom) }
             }
+            .overlay(alignment: .bottomTrailing) {
+                if !atBottom && store.isStreaming {
+                    Button {
+                        Haptics.tap()
+                        atBottom = true
+                        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                            proxy.scrollTo("bottom", anchor: .bottom)
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 10, weight: .bold))
+                            Text("вниз")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, 11)
+                        .frame(height: 30)
+                        .background(Capsule().fill(Theme.panelHigh))
+                        .overlay(Capsule().strokeBorder(Theme.strokeSoft, lineWidth: 1))
+                    }
+                    .buttonStyle(PressableStyle())
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 8)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: atBottom)
         }
     }
 
@@ -242,6 +290,14 @@ struct ChatScreen: View {
     }
 }
 
+// ── Низ ленты ───────────────────────────────────────────────
+private struct BottomOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
 // ── Шапка ───────────────────────────────────────────────────
 /// Как в Gemini: слева меню, в центре «модель ▾», справа — новая тема и профиль.
 struct TopBar: View {
@@ -250,7 +306,6 @@ struct TopBar: View {
     let onSettings: () -> Void
     var onProject: () -> Void = {}
 
-    private var live: Bool { store.settings.isConfigured || store.demoMode }
     private var isAgent: Bool { store.activeChat?.isAgent ?? false }
 
     private var tokenLabel: String {
@@ -287,6 +342,9 @@ struct TopBar: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .contextMenu {
+                Button { onSettings() } label: { Label("Настройки", systemImage: "gearshape") }
+            }
             .overlay(alignment: .bottomLeading) {
                 if store.tokensIn + store.tokensOut > 0 {
                     Text(tokenLabel)
@@ -321,16 +379,7 @@ struct TopBar: View {
             }
             .buttonStyle(.plain)
 
-            // статус подключения: точка вместо буквы-аватара
-            Button(action: onSettings) {
-                ZStack {
-                    Circle()
-                        .fill(Theme.panel)
-                        .frame(width: 38, height: 38)
-                    StatusDot(on: live)
-                }
-            }
-            .buttonStyle(.plain)
+
         }
         .padding(.horizontal, 12)
         .padding(.top, 4)

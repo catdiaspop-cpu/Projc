@@ -73,8 +73,8 @@ struct Settings: Codable, Equatable {
     // параметры запроса
     /// 0 — сухо и по делу, 1 — свободно
     var temperature: Double = 0.7
-    /// предел ответа в токенах
-    var maxTokens: Int = 4096
+    /// предел ответа в токенах: до 128k, если модель столько держит
+    var maxTokens: Int = 8192
 
     var isConfigured: Bool {
         !apiKey.trimmingCharacters(in: .whitespaces).isEmpty && hasValidURL
