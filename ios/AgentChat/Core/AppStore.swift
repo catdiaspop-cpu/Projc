@@ -587,13 +587,14 @@ final class AppStore: ObservableObject {
                         results.append(.toolResult(id: call.id, content: "ОШИБКА: не указан code"))
                         continue
                     }
-                    agentActivity = "python: " + String(code.split(separator: "\n").first ?? "").prefix(40)
+                    agentActivity = "python: " + String(String(code.split(separator: "\n").first ?? "").prefix(40))
                     let output = await python.run(code)
                     executed += 1
                     let firstLine = output.split(separator: "\n").first.map(String.init) ?? "готово"
+                    let head = String(code.split(separator: "\n").first ?? "python")
                     let step = AgentStep(
                         kind: .python,
-                        target: String(code.split(separator: "\n").first ?? "python").prefix(48),
+                        target: String(head.prefix(48)),
                         result: output.hasPrefix("ОШИБКА") ? "ошибка" : String(firstLine.prefix(48))
                     )
                     self.patch(at: position) { $0.steps.append(step) }

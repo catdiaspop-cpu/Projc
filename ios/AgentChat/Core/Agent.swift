@@ -263,7 +263,7 @@ enum AgentProtocol {
                  parameters: [.init(name: "name", description: "имя инструмента, латиницей без пробелов", required: true),
                               .init(name: "description", description: "что делает инструмент", required: true),
                               .init(name: "params", description: "имена аргументов через запятую", required: false),
-                              .init(name: "code", description: "Python-код инструмента, аргументы в args["имя"]", required: true)]),
+                              .init(name: "code", description: "Python-код инструмента, аргументы в args[\"имя\"]", required: true)]),
     ]
 
     // ── Инструкция для модели ───────────────────────────────
@@ -440,8 +440,8 @@ struct AgentRunner {
             guard let code = call.args["code"], !code.isEmpty else {
                 return .init(kind: .error, target: "python", result: "не указан code")
             }
-            return .init(kind: .python, target: String(code.split(separator: "\n").first ?? "").prefix(60),
-                         result: "выполняется…")
+            let head = String(code.split(separator: "\n").first ?? "")
+            return .init(kind: .python, target: String(head.prefix(60)), result: "выполняется…")
 
         case "define_tool":
             guard let name = call.args["name"], !name.isEmpty else {

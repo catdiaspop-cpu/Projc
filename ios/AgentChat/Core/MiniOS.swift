@@ -124,7 +124,7 @@ enum MiniOS {
                 let exists = parentEntries.contains { $0.path == path && $0.isDirectory }
                 if !exists {
                     _ = entries
-                    return ShellResult(output: "cd: нет такой папки: \\(target)", ok: false)
+                    return ShellResult(output: "cd: нет такой папки: \(target)", ok: false)
                 }
             }
             setDir(workspace, path)
@@ -134,7 +134,7 @@ enum MiniOS {
             guard let target = rest.first else { return ShellResult(output: "cat: укажи файл", ok: false) }
             guard let path = resolve(workspace, target) else { return ShellResult(output: "cat: плохой путь", ok: false) }
             guard let text = WorkspaceService.read(workspace, path: path) else {
-                return ShellResult(output: "cat: нет файла: \\(target)", ok: false)
+                return ShellResult(output: "cat: нет файла: \(target)", ok: false)
             }
             return ShellResult(output: text, ok: true)
 
@@ -142,34 +142,35 @@ enum MiniOS {
             guard let target = rest.first else { return ShellResult(output: "head: укажи файл", ok: false) }
             guard let path = resolve(workspace, target),
                   let text = WorkspaceService.read(workspace, path: path) else {
-                return ShellResult(output: "head: нет файла: \\(target)", ok: false)
+                return ShellResult(output: "head: нет файла: \(target)", ok: false)
             }
-            return ShellResult(output: text.split(separator: "\\n").prefix(20).joined(separator: "\\n"), ok: true)
+            return ShellResult(output: text.split(separator: "\n").prefix(20).joined(separator: "\n"), ok: true)
 
         case "tail":
             guard let target = rest.first else { return ShellResult(output: "tail: укажи файл", ok: false) }
             guard let path = resolve(workspace, target),
                   let text = WorkspaceService.read(workspace, path: path) else {
-                return ShellResult(output: "tail: нет файла: \\(target)", ok: false)
+                return ShellResult(output: "tail: нет файла: \(target)", ok: false)
             }
-            return ShellResult(output: text.split(separator: "\\n").suffix(20).joined(separator: "\\n"), ok: true)
+            return ShellResult(output: text.split(separator: "\n").suffix(20).joined(separator: "\n"), ok: true)
 
         case "wc":
             guard let target = rest.first else { return ShellResult(output: "wc: укажи файл", ok: false) }
             guard let path = resolve(workspace, target),
                   let text = WorkspaceService.read(workspace, path: path) else {
-                return ShellResult(output: "wc: нет файла: \\(target)", ok: false)
+                return ShellResult(output: "wc: нет файла: \(target)", ok: false)
             }
-            let lines = text.split(separator: "\\n", omittingEmptySubsequences: false).count
-            let words = text.split { $0 == " " || $0 == "\\n" || $0 == "\\t" }.count
-            return ShellResult(output: "\\(lines) строк, \\(words) слов, \\(text.count) символов  \\(target)", ok: true)
+            let lines = text.split(separator: "\n", omittingEmptySubsequences: false).count
+            let words = text.split { $0 == " " || $0 == "\n" || $0 == "\t" }.count
+            let summary = "\(lines) строк, \(words) слов, \(text.count) символов  \(target)"
+            return ShellResult(output: summary, ok: true)
 
         case "touch":
             guard let target = rest.first else { return ShellResult(output: "touch: укажи файл", ok: false) }
             guard let path = resolve(workspace, target) else { return ShellResult(output: "touch: плохой путь", ok: false) }
             if WorkspaceService.read(workspace, path: path) == nil {
                 guard WorkspaceService.write(workspace, path: path, content: "") else {
-                    return ShellResult(output: "touch: не удалось создать \\(target)", ok: false)
+                    return ShellResult(output: "touch: не удалось создать \(target)", ok: false)
                 }
             }
             return ShellResult(output: "", ok: true)
@@ -187,7 +188,7 @@ enum MiniOS {
             }
             guard let path = resolve(workspace, target) else { return ShellResult(output: "rm: плохой путь", ok: false) }
             let ok = WorkspaceService.delete(workspace, path: path)
-            return ShellResult(output: ok ? "" : "rm: нет такого: \\(target)", ok: ok)
+            return ShellResult(output: ok ? "" : "rm: нет такого: \(target)", ok: ok)
 
         case "mv":
             guard rest.count >= 2 else { return ShellResult(output: "mv: mv откуда куда", ok: false) }
@@ -212,7 +213,7 @@ enum MiniOS {
                 let text = rest[..<arrow].joined(separator: " ")
                 let name = rest[(arrow + 1)...].joined(separator: " ")
                 guard let path = resolve(workspace, name) else { return ShellResult(output: "echo: плохой путь", ok: false) }
-                let ok = WorkspaceService.write(workspace, path: path, content: text + "\\n")
+                let ok = WorkspaceService.write(workspace, path: path, content: text + "\n")
                 return ShellResult(output: ok ? "" : "echo: не удалось записать", ok: ok)
             }
             return ShellResult(output: rest.joined(separator: " "), ok: true)
@@ -222,14 +223,15 @@ enum MiniOS {
             guard !query.isEmpty else { return ShellResult(output: "grep: что ищем?", ok: false) }
             let hits = WorkspaceService.search(workspace, query: query, limit: 40)
             if hits.isEmpty { return ShellResult(output: "(ничего не найдено)", ok: true) }
-            return ShellResult(output: hits.joined(separator: "\\n"), ok: true)
+            return ShellResult(output: hits.joined(separator: "\n"), ok: true)
 
         case "find":
             let query = rest.joined(separator: " ")
             let all = WorkspaceService.list(workspace, path: "")
             let matches = all.filter { query.isEmpty || $0.name.lowercased().contains(query.lowercased()) }
             if matches.isEmpty { return ShellResult(output: "(ничего не найдено)", ok: true) }
-            return ShellResult(output: matches.map(\\.path).joined(separator: "\\n"), ok: true)
+            let paths: [String] = matches.map { $0.path }
+            return ShellResult(output: paths.joined(separator: "\n"), ok: true)
 
         case "tree":
             return ShellResult(output: WorkspaceService.outline(workspace), ok: true)
@@ -242,15 +244,15 @@ enum MiniOS {
             let parent = path.contains("/") ? String(path[..<path.lastIndex(of: "/")!]) : ""
             let entries = WorkspaceService.list(workspace, path: parent)
             guard let entry = entries.first(where: { $0.path == path }) else {
-                return ShellResult(output: "stat: нет такого: \\(target)", ok: false)
+                return ShellResult(output: "stat: нет такого: \(target)", ok: false)
             }
             let kind = entry.isDirectory ? "папка" : "файл"
-            return ShellResult(output: "\\(entry.path) · \\(kind) · \\(AgentRunner.humanSize(entry.size))", ok: true)
+            return ShellResult(output: "\(entry.path) · \(kind) · \(AgentRunner.humanSize(entry.size))", ok: true)
 
         case "df":
             let count = WorkspaceService.fileCount(workspace)
             let size = WorkspaceService.totalSize(workspace)
-            return ShellResult(output: "проект: \\(count) файлов, \\(AgentRunner.humanSize(size))", ok: true)
+            return ShellResult(output: "проект: \(count) файлов, \(AgentRunner.humanSize(size))", ok: true)
 
         case "date":
             let formatter = DateFormatter()
@@ -258,11 +260,15 @@ enum MiniOS {
             return ShellResult(output: formatter.string(from: Date()), ok: true)
 
         case "uname":
-            return ShellResult(output: "AgentOS 1.0 · iOS · \\(UIDeviceName)", ok: true)
+            return ShellResult(output: "AgentOS 1.0 · iOS · \(UIDeviceName)", ok: true)
 
         case "history":
-            let lines = history.enumerated().map { "\\($0.offset + 1)  \\($0.element)" }
-            return ShellResult(output: lines.isEmpty ? "(пусто)" : lines.joined(separator: "\\n"), ok: true)
+            var lines: [String] = []
+            for (i, item) in history.enumerated() {
+                lines.append("\(i + 1)  \(item)")
+            }
+            let joined = lines.joined(separator: "\n")
+            return ShellResult(output: joined.isEmpty ? "(пусто)" : joined, ok: true)
 
         case "clear":
             return ShellResult(output: "__clear__", ok: true)
@@ -271,7 +277,7 @@ enum MiniOS {
             return ShellResult(output: helpText, ok: true)
 
         default:
-            return ShellResult(output: "\\(command): команда не найдена. Напиши help — покажу список.", ok: false)
+            return ShellResult(output: "\(command): команда не найдена. Напиши help — покажу список.", ok: false)
         }
     }
 
