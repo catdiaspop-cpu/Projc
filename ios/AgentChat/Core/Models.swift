@@ -24,6 +24,8 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var steps: [AgentStep] = []
     /// рассуждения модели (reasoning / think), если шлюз их отдаёт
     var thinking: String = ""
+    /// что сказала модель, пока не дошла до действий (промежуточный текст)
+    var progress: String = ""
     /// сколько секунд думала модель — показываем в плашке «think»
     var thinkSeconds: Int = 0
 
@@ -71,6 +73,10 @@ struct Settings: Codable, Equatable {
     var wrapCode: Bool = true
 
     // параметры запроса
+    /// отдельная модель для суб-агентов (пусто — та же, что основная)
+    var subagentModel: String = ""
+    /// сколько кругов «думал → сделал» разрешаем агенту
+    var maxRounds: Int = 12
     /// 0 — сухо и по делу, 1 — свободно
     var temperature: Double = 0.7
     /// предел ответа в токенах: до 128k, если модель столько держит
@@ -112,6 +118,8 @@ struct Settings: Codable, Equatable {
         showTimestamps = (try? c.decode(Bool.self, forKey: .showTimestamps)) ?? false
         expandSteps = (try? c.decode(Bool.self, forKey: .expandSteps)) ?? true
         wrapCode = (try? c.decode(Bool.self, forKey: .wrapCode)) ?? true
+        subagentModel = (try? c.decode(String.self, forKey: .subagentModel)) ?? ""
+        maxRounds = (try? c.decode(Int.self, forKey: .maxRounds)) ?? defaults.maxRounds
         temperature = (try? c.decode(Double.self, forKey: .temperature)) ?? defaults.temperature
         maxTokens = (try? c.decode(Int.self, forKey: .maxTokens)) ?? defaults.maxTokens
     }

@@ -188,6 +188,49 @@ enum WorkspaceService {
         return lines.isEmpty ? "пусто" : lines.joined(separator: "\n")
     }
 
+    /// Поиск строки по всем текстовым файлам: «файл:строка» — для модели
+    /// и для человека. Бинарные и слишком большие файлы пропускаем.
+    static func search(_ workspaceID: String, query: String, limit: Int = 40) -> [String] {
+        let needle = query.lowercased()
+        guard !needle.isEmpty else { return [] }
+        var hits: [String] = []
+
+        func walk(_ path: String) {
+            guard hits.count < limit else { return }
+            for entry in list(workspaceID, path: path) {
+                guard hits.count < limit else { return }
+                if entry.isDirectory {
+                    walk(entry.path)
+                    continue
+                }
+                guard entry.size < 120_000 else { continue }
+                let ext = (entry.name as NSString).pathExtension.lowercased()
+                if ["png", "jpg", "jpeg", "gif", "webp", "heic", "pdf", "zip", "ttf", "otf"].contains(ext) { continue }
+                guard let text = read(workspaceID, path: entry.path, maxBytes: 120_000) else { continue }
+                for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+                    guard line.lowercased().contains(needle) else { continue }
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    hits.append("\(entry.path):\(index + 1): \(trimmed.prefix(160))")
+                    if hits.count >= limit { return }
+                }
+            }
+        }
+        walk("")
+        return hits
+    }
+
+    /// Сколько всего файлов и места — для шага «проект».
+    static func totalSize(_ workspaceID: String) -> Int {
+        var total = 0
+        func walk(_ path: String) {
+            for entry in list(workspaceID, path: path) {
+                if entry.isDirectory { walk(entry.path) } else { total += entry.size }
+            }
+        }
+        walk("")
+        return total
+    }
+
     static func isWebProject(_ workspaceID: String) -> Bool {
         let files = list(workspaceID)
         let names = Set(files.map { $0.name.lowercased() })
@@ -206,18 +249,6 @@ enum WorkspaceService {
             if let hit = inner.first(where: { $0.name.lowercased() == "index.html" }) { return hit.path }
         }
         return nil
-    }
-
-    /// Суммарный размер проекта — для строки в интерфейсе.
-    static func totalSize(_ workspaceID: String) -> Int {
-        var total = 0
-        func walk(_ path: String) {
-            for entry in list(workspaceID, path: path) {
-                if entry.isDirectory { walk(entry.path) } else { total += entry.size }
-            }
-        }
-        walk("")
-        return total
     }
 
     static func fileCount(_ workspaceID: String) -> Int {

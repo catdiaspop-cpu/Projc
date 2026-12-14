@@ -20,6 +20,7 @@ struct SettingsScreen: View {
     @State private var probing = false
     @State private var confirmWipe = false
     @State private var note: String?
+    @State private var showTools = false
 
     var body: some View {
         NavigationStack {
@@ -55,6 +56,44 @@ struct SettingsScreen: View {
                         .buttonStyle(.plain)
                     }
                     .padding(.top, 6)
+
+                    Button {
+                        Haptics.tap()
+                        showTools = true
+                    } label: {
+                        HStack(spacing: 11) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Theme.accent2.opacity(0.16))
+                                    .frame(width: 36, height: 36)
+                                Image(systemName: "person.2.fill")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(Theme.accent2)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Возможности")
+                                    .font(.system(size: 14.5, weight: .medium))
+                                    .foregroundStyle(Theme.text)
+                                Text("инструменты, суб-агенты, глубина работы")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.textMute)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Theme.textMute)
+                        }
+                        .padding(12)
+                        .background(
+                            RoundedRectangle(cornerRadius: Theme.R.card, style: .continuous)
+                                .fill(Theme.panel)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: Theme.R.card, style: .continuous)
+                                        .strokeBorder(Theme.strokeSoft, lineWidth: 1)
+                                )
+                        )
+                    }
+                    .buttonStyle(PressableStyle(scale: 0.99))
 
                     connectionSection
                     generationSection
@@ -94,6 +133,9 @@ struct SettingsScreen: View {
                 .padding(.top, 10)
                 .padding(.bottom, 6)
                 .background(.ultraThinMaterial)
+            }
+            .sheet(isPresented: $showTools) {
+                ToolsScreen().environmentObject(store)
             }
             .onDisappear { store.flushSettings() }
             .onAppear {

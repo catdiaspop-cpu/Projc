@@ -13,6 +13,12 @@ import Foundation
 struct AgentStep: Identifiable, Codable, Equatable {
     enum Kind: String, Codable {
         case read, write, edit, list, create, delete, move, run, note, error
+        /// поиск по файлам проекта
+        case search
+        /// суб-агент: отдельный исполнитель со своей моделью
+        case delegate
+        /// размер и состав проекта
+        case stats
     }
 
     var id = UUID()
@@ -34,6 +40,9 @@ struct AgentStep: Identifiable, Codable, Equatable {
         case .move: return "arrow.right.doc.on.clipboard"
         case .run: return "terminal"
         case .note: return "text.alignleft"
+        case .search: return "magnifyingglass"
+        case .delegate: return "person.2.fill"
+        case .stats: return "chart.pie"
         case .error: return "exclamationmark.triangle"
         }
     }
@@ -49,6 +58,9 @@ struct AgentStep: Identifiable, Codable, Equatable {
         case .move: return "переместил"
         case .run: return "проверил"
         case .note: return "план"
+        case .search: return "нашёл"
+        case .delegate: return "суб-агент"
+        case .stats: return "проект"
         case .error: return "ошибка"
         }
     }
@@ -97,6 +109,7 @@ enum AgentProtocol {
         "read", "открыть", "write", "записать", "replace", "заменить",
         "create", "создать", "mkdir", "delete", "удалить", "move", "переместить",
         "list", "список", "ls", "run", "проверить", "note", "план",
+        "search", "поиск", "grep", "stats", "статистика", "delegate", "субагент", "subagent",
     ]
 
     static func isKnownTool(_ tool: String) -> Bool { knownTools.contains(tool.lowercased()) }
@@ -217,6 +230,13 @@ enum AgentProtocol {
         ToolSpec(name: "move", description: "Переместить или переименовать",
                  parameters: [.init(name: "from", description: nil, required: true),
                               .init(name: "to", description: nil, required: true)]),
+        ToolSpec(name: "search", description: "Найти текст по всем файлам проекта",
+                 parameters: [.init(name: "query", description: "что искать", required: true)]),
+        ToolSpec(name: "stats", description: "Сколько файлов и сколько места занимает проект",
+                 parameters: []),
+        ToolSpec(name: "delegate", description: "Поручить подзадачу суб-агенту: он прочитает файлы и вернёт короткий разбор или готовый код",
+                 parameters: [.init(name: "task", description: "что именно должен сделать суб-агент", required: true),
+                              .init(name: "path", description: "файл или папка, если важна конкретная часть", required: false)]),
     ]
 
     // ── Инструкция для модели ───────────────────────────────
@@ -235,7 +255,9 @@ enum AgentProtocol {
         3. Файл целиком — write; мелкая правка — replace.
         4. После действий — итог в одно-два предложения по-русски: что сделано.
         5. Сайт = index.html со стилями внутри, чтобы превью открылось сразу.
-        \(canRun ? "6. Превью можно проверить вызовом run." : "")
+        6. Большая подзадача (разобрать файл, придумать структуру, написать блок кода)
+           — вызывай delegate: суб-агент вернёт выжимку, и ты не забьёшь себе контекст.
+        \(canRun ? "7. Превью можно проверить вызовом run." : "")
         """
     }
 }
@@ -358,12 +380,43 @@ struct AgentRunner {
             return .init(kind: .run, target: point ?? "превью",
                          result: point == nil ? "нет index.html — превью покажет заглушку" : "превью готово")
 
+        case "search", "поиск", "grep":
+            let query = call.args["query"] ?? call.args["text"] ?? call.args["q"] ?? ""
+            guard !query.isEmpty else {
+                return .init(kind: .error, target: "search", result: "не указан query")
+            }
+            let hits = WorkspaceService.search(workspaceID, query: query, limit: 30)
+            let label = hits.isEmpty ? "ничего не нашёл" : "\(hits.count) совпадений"
+            return .init(kind: .search, target: query, result: label)
+
+        case "stats", "статистика":
+            let count = WorkspaceService.fileCount(workspaceID)
+            let size = WorkspaceService.totalSize(workspaceID)
+            return .init(kind: .stats, target: "проект",
+                         result: "\(count) файлов · \(Self.humanSize(size))")
+
+        case "delegate", "субагент", "subagent":
+            // настоящая работа происходит в AppStore (нужен доступ к сети),
+            // здесь только фиксируем, что поручение принято
+            let task = call.args["task"] ?? call.args["prompt"] ?? ""
+            guard !task.isEmpty else {
+                return .init(kind: .error, target: "delegate", result: "не указана задача")
+            }
+            return .init(kind: .delegate, target: String(task.prefix(48)),
+                         result: "суб-агент работает…")
+
         case "note", "план":
             return .init(kind: .note, target: "", result: call.raw.prefix(200).description)
 
         default:
             return .init(kind: .error, target: call.tool, result: "неизвестный инструмент")
         }
+    }
+
+    static func humanSize(_ bytes: Int) -> String {
+        if bytes < 1024 { return "\(bytes) B" }
+        if bytes < 1024 * 1024 { return String(format: "%.1f KB", Double(bytes) / 1024) }
+        return String(format: "%.1f MB", Double(bytes) / 1024 / 1024)
     }
 
     /// Результат вызова в том виде, в каком его увидит модель.
@@ -386,6 +439,13 @@ struct AgentRunner {
             if items.isEmpty { return "(пусто)" }
             let lines = items.prefix(120).map { $0.isDirectory ? $0.name + "/" : "\($0.name) (\($0.size) B)" }
             return lines.joined(separator: "\n")
+        case "search", "поиск", "grep":
+            let query = call.args["query"] ?? call.args["text"] ?? ""
+            let hits = WorkspaceService.search(workspaceID, query: query, limit: 30)
+            if hits.isEmpty { return "(ничего не найдено)" }
+            return hits.joined(separator: "\n")
+        case "stats", "статистика":
+            return "файлов: \(WorkspaceService.fileCount(workspaceID)), размер: \(Self.humanSize(WorkspaceService.totalSize(workspaceID)))"
         case "write", "записать", "replace", "заменить", "create", "создать", "delete", "удалить", "move", "переместить":
             let step = perform(call)
             return step.kind == .error ? "ОШИБКА: " + step.result : "ГОТОВО: " + step.result

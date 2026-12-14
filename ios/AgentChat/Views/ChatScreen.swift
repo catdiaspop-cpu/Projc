@@ -66,15 +66,6 @@ struct ChatScreen: View {
     private var messageList: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                // якорь: следим, доскроллена ли лента до низа
-                GeometryReader { geo in
-                    Color.clear.preference(
-                        key: BottomOffsetKey.self,
-                        value: geo.frame(in: .named("feed")).maxY
-                    )
-                }
-                .frame(height: 0)
-
                 LazyVStack(spacing: store.settings.compactMode ? 8 : 14) {
                     if store.messages.isEmpty {
                         HeroBlock(onSuggestion: send, onNewAgent: { store.setMode(.agent) })
@@ -86,7 +77,7 @@ struct ChatScreen: View {
                     }
                     if let activity = store.agentActivity, store.isStreaming {
                         HStack(spacing: 7) {
-                            ProgressView().tint(Theme.accent2).scaleEffect(0.7)
+                            MiniDots()
                             Text(activity)
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(Theme.textMute)
@@ -96,7 +87,15 @@ struct ChatScreen: View {
                         .padding(.horizontal, 6)
                         .transition(.opacity)
                     }
-                    Color.clear.frame(height: 1).id("bottom")
+                    // якорь внизу: пока он в кадре — следуем за ответом
+                    GeometryReader { geo in
+                        Color.clear.preference(
+                            key: BottomOffsetKey.self,
+                            value: geo.frame(in: .named("feed")).maxY
+                        )
+                    }
+                    .frame(height: 1)
+                    .id("bottom")
                 }
                 .padding(.horizontal, 14)
                 .padding(.bottom, 10)
@@ -104,10 +103,18 @@ struct ChatScreen: View {
             .coordinateSpace(name: "feed")
             .scrollDismissesKeyboard(.interactively)
             .onPreferenceChange(BottomOffsetKey.self) { bottom in
-                // «внизу» = до края меньше 120 pt. Пока пользователь листает
-                // вверх — не дёргаем ленту, даём читать и во время генерации.
-                atBottom = bottom < 200
+                // «внизу» = якорь виден в кадре. Отлистал вверх — лента
+                // больше не тянется за текстом, читаешь спокойно.
+                let near = bottom < UIScreen.main.bounds.height - 60
+                if near != atBottom { atBottom = near }
             }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12)
+                    .onChanged { value in
+                        // любое движение пальцем вверх — выключаем автопрокрутку
+                        if value.translation.height < -6 && atBottom { atBottom = false }
+                    }
+            )
             .onChange(of: store.messages.count) { _, _ in
                 guard atBottom else { return }
                 withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {

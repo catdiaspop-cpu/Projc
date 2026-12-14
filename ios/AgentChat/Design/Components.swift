@@ -204,6 +204,13 @@ struct MessageBubble: View {
                             if !message.isEmpty {
                                 RichText(text: message.text, isError: message.isError)
                                     .transition(.opacity)
+                            } else if streaming && !message.progress.isEmpty {
+                                // рабочий текст агента: видно, что он делает,
+                                // пока итог ещё не готов
+                                Text(message.progress)
+                                    .font(.system(size: storeFontSize))
+                                    .foregroundStyle(Theme.textDim)
+                                    .transition(.opacity)
                             }
                             if message.isError && (AppStore.looksLikeModelIssue(message.text) || isLast) {
                                 HStack(spacing: 8) {

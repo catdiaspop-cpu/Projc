@@ -395,7 +395,9 @@ final class AppStore: ObservableObject {
         var toolsEnabled = initialTools
         var thinkSeconds = 0
 
-        for round in 0..<12 {
+        let maxRounds = max(4, min(40, settings.maxRounds))
+
+        for round in 0..<maxRounds {
             try Task.checkCancellation()
             agentActivity = round == 0 ? "думает" : "продолжает"
             let roundStart = Date()
@@ -445,8 +447,15 @@ final class AppStore: ObservableObject {
             let prose = parsed.prose
 
             if !prose.isEmpty {
-                finalText = prose
-                self.patch(at: position) { $0.text = prose }
+                if calls.isEmpty {
+                    // финал: модель просто рассказала, что сделала
+                    finalText = prose
+                    self.patch(at: position) { $0.text = prose }
+                } else {
+                    // рабочий текст («сначала посмотрю файлы…») — в прогресс,
+                    // чтобы итог не затирался на каждом круге
+                    self.patch(at: position) { $0.progress = prose }
+                }
             }
 
             guard !calls.isEmpty else { break }
@@ -457,6 +466,24 @@ final class AppStore: ObservableObject {
             var results: [WireMessage] = []
             for call in calls {
                 try Task.checkCancellation()
+
+                // суб-агент: отдельный запрос своей моделью, со своим кругом.
+                // Основной агент получает от него только выжимку.
+                if call.tool == "delegate" || call.tool == "субагент" || call.tool == "subagent" {
+                    let task = call.args["task"] ?? call.args["prompt"] ?? ""
+                    agentActivity = "суб-агент: " + String(task.prefix(30))
+                    let brief = try await runSubagent(task: task, path: call.args["path"], workspace: workspace)
+                    executed += 1
+                    let step = AgentStep(
+                        kind: .delegate,
+                        target: String(task.prefix(48)),
+                        result: brief.hasPrefix("ОШИБКА") ? brief : "готово"
+                    )
+                    self.patch(at: position) { $0.steps.append(step) }
+                    results.append(.toolResult(id: call.id, content: brief))
+                    continue
+                }
+
                 let step = runner.perform(call)
                 executed += 1
                 if step.kind != .error { madeChanges = true }
@@ -478,6 +505,12 @@ final class AppStore: ObservableObject {
 
         // итог: пусто не оставляем никогда
         let steps = self.messages.last?.steps.count ?? 0
+        if finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let progress = self.messages.last?.progress,
+           !progress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            finalText = progress
+            self.patch(at: position) { $0.text = progress }
+        }
         if finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             self.patch(at: position) { msg in
                 if steps > 0 {
@@ -490,6 +523,54 @@ final class AppStore: ObservableObject {
                 }
             }
         }
+    }
+
+    // ── Суб-агент ────────────────────────────────────────────
+    /// Отдельный исполнитель со своей моделью и своим коротким кругом:
+    /// читает нужные файлы, решает подзадачу и возвращает выжимку.
+    /// Основной агент не тратит контекст на весь файл целиком.
+    private func runSubagent(task: String, path: String?, workspace: String) async throws -> String {
+        let model = settings.subagentModel.isEmpty ? settings.model : settings.subagentModel
+
+        var system = """
+        Ты — суб-агент внутри проекта «\(activeChat?.displayTitle ?? "проект")».
+        Твоя задача — узкая: \(task)
+
+        Работай инструментами, не рассуждай вслух. Верни короткую выжимку:
+        что нашёл, что предлагаешь, готовый код — если просили код.
+        Не пиши вступлений и не пересказывай задание.
+        """
+        if let path, !path.isEmpty { system += "\nФайл или папка в фокусе: \(path)" }
+
+        var turns: [WireMessage] = []
+        var answer = ""
+
+        for _ in 0..<4 {
+            try Task.checkCancellation()
+            let reply = try await complete(
+                systemExtra: system + "\n\nФайлы проекта:\n" + WorkspaceService.outline(workspace),
+                extraTurns: turns,
+                toolsEnabled: true,
+                model: model
+            )
+
+            let parsed = AgentProtocol.parse(reply.text, workspace: workspace)
+            var calls = reply.nativeCalls
+            if calls.isEmpty { calls = parsed.calls }
+
+            if !parsed.prose.isEmpty { answer = parsed.prose }
+            guard !calls.isEmpty else { break }
+
+            turns.append(.assistantCalls(id: reply.id, calls: calls, text: parsed.prose))
+            let runner = AgentRunner(workspaceID: workspace)
+            for call in calls {
+                turns.append(.toolResult(id: call.id, content: runner.feedback(call, limit: 3_000)))
+            }
+        }
+
+        if answer.isEmpty { return "суб-агент не вернул текста" }
+        // длинную выжимку режем: она уходит в контекст основного агента
+        return answer.count > 2_500 ? String(answer.prefix(2_500)) + "\n… (сокращено)" : answer
     }
 
     /// Шлюз ругается на поле tools / functions, а не на сам запрос.
@@ -505,7 +586,8 @@ final class AppStore: ObservableObject {
     /// Один запрос без стриминга: агенту нужен целый ответ, чтобы разобрать
     /// вызовы. Стриминг тут только мешает — по кускам JSON не собрать.
     private func complete(systemExtra: String, extraTurns: [WireMessage],
-                          toolsEnabled: Bool = true) async throws -> AgentReply {
+                          toolsEnabled: Bool = true,
+                          model: String? = nil) async throws -> AgentReply {
         if demoMode || !settings.isConfigured {
             let text = Demo.agentReply(hasProject: !(activeChat?.workspaceID.map {
                 WorkspaceService.fileCount($0) == 0
@@ -522,7 +604,7 @@ final class AppStore: ObservableObject {
         }.joined(separator: " "))
 
         var payload = OpenAIRequest(
-            model: settings.model,
+            model: model ?? settings.model,
             messages: turns,
             stream: false,
             temperature: settings.temperature,
@@ -541,7 +623,10 @@ final class AppStore: ObservableObject {
         guard (200..<300).contains(http.statusCode) else {
             throw APIError.status(http.statusCode, String(data: data, encoding: .utf8))
         }
-        return Self.readReply(data)
+        let reply = Self.readReply(data)
+        // расход ответа считаем на всех путях — раньше агент «не тратил» токены
+        tokensOut += Self.approxTokens(reply.text + reply.think)
+        return reply
     }
 
     /// Любой ответ шлюза → текст + нативные вызовы.
