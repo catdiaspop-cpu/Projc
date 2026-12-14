@@ -133,7 +133,8 @@ struct ChatScreen: View {
                 guard atBottom else { return }
                 withAnimation(.easeOut(duration: 0.16)) { proxy.scrollTo("bottom", anchor: .bottom) }
             }
-            .overlay(alignment: .bottomTrailing) {
+            .overlay(alignment: .bottom) {
+                // только круглая стрелка, без подписи — ровно по центру
                 if !atBottom && store.isStreaming {
                     Button {
                         Haptics.tap()
@@ -142,22 +143,17 @@ struct ChatScreen: View {
                             proxy.scrollTo("bottom", anchor: .bottom)
                         }
                     } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.down")
-                                .font(.system(size: 10, weight: .bold))
-                            Text("вниз")
-                                .font(.system(size: 11.5, weight: .medium))
-                        }
-                        .foregroundStyle(Theme.text)
-                        .padding(.horizontal, 11)
-                        .frame(height: 30)
-                        .background(Capsule().fill(Theme.panelHigh))
-                        .overlay(Capsule().strokeBorder(Theme.strokeSoft, lineWidth: 1))
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.text)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(Theme.panelHigh))
+                            .overlay(Circle().strokeBorder(Theme.strokeSoft, lineWidth: 1))
+                            .shadow(color: .black.opacity(0.4), radius: 10, y: 4)
                     }
                     .buttonStyle(PressableStyle())
-                    .padding(.trailing, 14)
                     .padding(.bottom, 8)
-                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
                 }
             }
             .animation(.easeOut(duration: 0.2), value: atBottom)

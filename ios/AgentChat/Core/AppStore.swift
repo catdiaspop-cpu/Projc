@@ -51,6 +51,7 @@ final class AppStore: ObservableObject {
         static let cfg = "agentchat.settings.v2"
         static let keychainAccount = "agentrouter-key"
         static let tools = "agentchat.tools.v1"
+        static let modelsCache = "agentchat.models.cache.v1"
     }
 
     init() {
@@ -270,9 +271,80 @@ final class AppStore: ObservableObject {
         chats[i].messages.removeLast()
     }
 
+    // ── Провайдеры ───────────────────────────────────────────
+    /// Всё берём из активного провайдера; поля baseURL/apiKey/model
+    /// в Settings остаются для совместимости и синхронизируются.
+    var activeProvider: Provider? {
+        settings.providers.first { $0.id == settings.activeProviderID } ?? settings.providers.first
+    }
+
+    func selectProvider(_ id: String) {
+        guard let provider = settings.providers.first(where: { $0.id == id }) else { return }
+        var next = settings
+        next.activeProviderID = id
+        next.baseURL = provider.baseURL
+        next.apiKey = provider.apiKey
+        next.model = provider.model
+        settings = next
+        models = provider.models.isEmpty ? KnownModels.fallback : provider.models
+    }
+
+    func updateProvider(_ provider: Provider) {
+        var next = settings
+        if let i = next.providers.firstIndex(where: { $0.id == provider.id }) {
+            next.providers[i] = provider
+        } else {
+            next.providers.append(provider)
+        }
+        if next.activeProviderID == provider.id {
+            next.baseURL = provider.baseURL
+            next.apiKey = provider.apiKey
+            next.model = provider.model
+        }
+        settings = next
+    }
+
+    func addProvider() {
+        var next = settings
+        let id = UUID().uuidString
+        next.providers.append(Provider(id: id, name: "Новый провайдер", baseURL: "https://", model: ""))
+        next.activeProviderID = id
+        settings = next
+        persistProviderModels()
+    }
+
+    func deleteProvider(_ id: String) {
+        var next = settings
+        guard next.providers.count > 1 else { return }
+        next.providers.removeAll { $0.id == id }
+        if next.activeProviderID == id, let first = next.providers.first {
+            next.activeProviderID = first.id
+            next.baseURL = first.baseURL
+            next.apiKey = first.apiKey
+            next.model = first.model
+        }
+        settings = next
+        persistProviderModels()
+    }
+
+    /// Запомнить список моделей провайдера, чтобы не спрашивать каждый раз.
+    private func persistProviderModels() {
+        if let data = try? JSONEncoder().encode(settings.providers) {
+            UserDefaults.standard.set(data, forKey: Keys.modelsCache)
+        }
+    }
+
     // ── Список моделей ───────────────────────────────────────
-    func refreshModels(base: String? = nil, key: String? = nil) async {
+    func refreshModels(base: String? = nil, key: String? = nil, force: Bool = false) async {
         guard !modelsRefreshing else { return }
+        let cached = activeProvider?.models ?? []
+        let cachedAt = activeProvider?.modelsAt
+        // список уже есть и он свежий — не тратим запрос
+        if !force, base == nil, key == nil, !cached.isEmpty,
+           let cachedAt, Date().timeIntervalSince(cachedAt) < 6 * 3600 {
+            models = cached
+            return
+        }
         modelsRefreshing = true
         defer { modelsRefreshing = false }
 
@@ -292,7 +364,15 @@ final class AppStore: ObservableObject {
                 return
             }
             let ids = (try? JSONDecoder().decode(ModelsResponse.self, from: data))?.data.map(\.id) ?? []
-            if !ids.isEmpty { models = ids.sorted() }
+            if !ids.isEmpty {
+                let sorted = ids.sorted()
+                models = sorted
+                var provider = activeProvider ?? Provider(name: settings.host, baseURL: settings.baseURL)
+                provider.models = sorted
+                provider.modelsAt = Date()
+                updateProvider(provider)
+                persistProviderModels()
+            }
         } catch {
             errorText = Self.shortReason(error)
         }
@@ -723,11 +803,96 @@ final class AppStore: ObservableObject {
         return "\"\(escaped)\""
     }
 
-    /// Ручной запуск из консоли (кнопка «выполнить»).
-    func runConsole(_ code: String) async -> String {
-        let output = await python.run(code)
-        appendConsole(code: code, output: output, ok: !output.hasPrefix("ОШИБКА"))
-        return output
+    /// История команд оболочки (не путать с историей python-кода).
+    @Published var shellHistory: [String] = []
+    /// Вкладка консоли: оболочка / python / js.
+    @Published var consoleLang: ConsoleLang = .shell
+
+    enum ConsoleLang: String, CaseIterable {
+        case shell = "sh"
+        case python = "py"
+        case js = "js"
+    }
+
+    /// Ручной запуск из консоли. `sh` — команды мини-ОС, `py` — Python,
+    /// `js` — JavaScript в том же WebView, что и Python.
+    @discardableResult
+    func runConsole(_ code: String, lang: ConsoleLang? = nil) async -> String {
+        let chosen = lang ?? consoleLang
+        let workspace = activeChat?.workspaceID ?? ""
+
+        switch chosen {
+        case .shell:
+            let output = await runShell(code, workspace: workspace)
+            return output
+        case .python:
+            let output = await python.run(code)
+            appendConsole(code: code, output: output, ok: !output.hasPrefix("ОШИБКА"))
+            return output
+        case .js:
+            let output = await python.runJS(code)
+            appendConsole(code: code, output: output, ok: !output.hasPrefix("ОШИБКА"))
+            return output
+        }
+    }
+
+    /// Команда оболочки: сначала мини-ОС, а `python …` / `node …` — во внешние
+    /// исполнители. Всё логируется в консоль как один шаг.
+    func runShell(_ line: String, workspace: String) async -> String {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        shellHistory.append(trimmed)
+        if shellHistory.count > 100 { shellHistory.removeFirst(shellHistory.count - 100) }
+
+        let words = MiniOS.tokenize(trimmed)
+        let command = words.first?.lowercased() ?? ""
+
+        if command == "python" || command == "py" || command == "python3" {
+            var code = String(trimmed.dropFirst(words[0].count)).trimmingCharacters(in: .whitespaces)
+            // `python script.py` — исполняем файл проекта, а не буквальную строку
+            let candidate = code.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            if !candidate.contains(" "), !candidate.contains("\n"),
+               let path = MiniOS.resolve(workspace, candidate),
+               let fileText = WorkspaceService.read(workspace, path: path), !fileText.isEmpty {
+                code = fileText
+            }
+            let output = await python.run(code.isEmpty ? "print('привет')" : code)
+            appendConsole(code: trimmed, output: output, ok: !output.hasPrefix("ОШИБКА"))
+            return output
+        }
+        if command == "node" || command == "js" {
+            var code = String(trimmed.dropFirst(words[0].count)).trimmingCharacters(in: .whitespaces)
+            let candidate = code.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            if !candidate.contains(" "), !candidate.contains("\n"),
+               let path = MiniOS.resolve(workspace, candidate),
+               let fileText = WorkspaceService.read(workspace, path: path), !fileText.isEmpty {
+                code = fileText
+            }
+            let output = await python.runJS(code.isEmpty ? "console.log('привет')" : code)
+            appendConsole(code: trimmed, output: output, ok: !output.hasPrefix("ОШИБКА"))
+            return output
+        }
+        if command == "sh" || command == "bash" {
+            // `sh` без аргументов — повторить последнюю команду, с числом — из истории
+            let arg = words.dropFirst().first
+            guard let arg, let index = Int(arg), index > 0, index <= shellHistory.count - 1 else {
+                return "sh: укажи номер из history"
+            }
+            let target = shellHistory[index - 1]
+            return await runShell(target, workspace: workspace)
+        }
+
+        // для команд, меняющих файлы, обновляем проект в UI
+        let result = MiniOS.run(trimmed, workspace: workspace, history: shellHistory)
+        if result.output == "__clear__" {
+            console = []
+            return ""
+        }
+        appendConsole(code: trimmed, output: result.output, ok: result.ok)
+        if ["touch", "mkdir", "rm", "mv", "cp", "echo"].contains(command) {
+            objectWillChange.send()
+        }
+        return result.output
     }
 
     static func clip(_ text: String, _ limit: Int) -> String {
@@ -1092,6 +1257,20 @@ final class AppStore: ObservableObject {
         if let data = try? JSONEncoder().encode(safe) {
             UserDefaults.standard.set(data, forKey: Keys.cfg)
         }
+    }
+
+    /// Перед сохранением переносим поля в активного провайдера.
+    func syncActiveProviderFields() {
+        guard var provider = activeProvider else { return }
+        provider.baseURL = settings.baseURL
+        provider.apiKey = settings.apiKey
+        provider.model = settings.model
+        var next = settings
+        if let i = next.providers.firstIndex(where: { $0.id == provider.id }) {
+            next.providers[i] = provider
+        }
+        settings = next
+        persistProviderModels()
     }
 
     func flushSettings() {

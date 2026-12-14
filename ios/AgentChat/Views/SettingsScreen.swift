@@ -21,6 +21,8 @@ struct SettingsScreen: View {
     @State private var confirmWipe = false
     @State private var note: String?
     @State private var showTools = false
+    @State private var modelQuery = ""
+    @State private var showProviders = false
 
     var body: some View {
         NavigationStack {
@@ -160,6 +162,67 @@ struct SettingsScreen: View {
     // ── Подключение ──────────────────────────────────────────
     private var connectionSection: some View {
         section("Подключение") {
+            // провайдеры: переключение без переписывания полей
+            field("Провайдер") {
+                VStack(spacing: 8) {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.18)) { showProviders.toggle() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "server.rack")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.accent)
+                            Text(store.activeProvider?.name ?? "не выбран")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(Theme.text)
+                            Spacer()
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(Theme.textMute)
+                                .rotationEffect(.degrees(showProviders ? 180 : 0))
+                        }
+                        .padding(.horizontal, 13)
+                        .frame(height: 48)
+                        .background(fieldBackground)
+                    }
+                    .buttonStyle(.plain)
+
+                    if showProviders {
+                        VStack(spacing: 4) {
+                            ForEach(store.settings.providers) { provider in
+                                providerRow(provider)
+                            }
+                            Button {
+                                Haptics.tap()
+                                store.addProvider()
+                                syncFieldsFromStore()
+                            } label: {
+                                HStack(spacing: 7) {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text("Добавить провайдера")
+                                        .font(.system(size: 13, weight: .medium))
+                                }
+                                .foregroundStyle(Theme.accent)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 40)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .fill(Theme.bgSoft)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                        .strokeBorder(Theme.stroke, lineWidth: 1)
+                                )
+                        )
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                }
+            }
+
             field("Base URL", hint: "обычно заканчивается на /v1") {
                 TextField("https://agentrouter.org/v1", text: $baseURL)
                     .textInputAutocapitalization(.never)
@@ -215,8 +278,35 @@ struct SettingsScreen: View {
                     .buttonStyle(.plain)
 
                     if showModels {
+                        // поиск: список моделей бывает огромным, не вываливаем его целиком
+                        HStack(spacing: 7) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.textMute)
+                            TextField("поиск модели…", text: $modelQuery)
+                                .font(.system(size: 13.5))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            if !modelQuery.isEmpty {
+                                Button {
+                                    modelQuery = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(Theme.textMute)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 11)
+                        .frame(height: 38)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Theme.bgSoft)
+                        )
+
                         VStack(spacing: 1) {
-                            ForEach(store.models, id: \.self) { id in
+                            ForEach(filteredModels.prefix(40), id: \.self) { id in
                                 Button {
                                     model = id
                                     withAnimation(.easeOut(duration: 0.18)) { showModels = false }
@@ -373,6 +463,71 @@ struct SettingsScreen: View {
                     .foregroundStyle(Theme.textMute)
             }
         }
+    }
+
+    private var filteredModels: [String] {
+        let query = modelQuery.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !query.isEmpty else { return store.models }
+        return store.models.filter { $0.lowercased().contains(query) }
+    }
+
+    private func providerRow(_ provider: Provider) -> some View {
+        let active = store.settings.activeProviderID == provider.id
+        return Button {
+            Haptics.tap()
+            withAnimation(.easeOut(duration: 0.16)) {
+                store.selectProvider(provider.id)
+                syncFieldsFromStore()
+                showProviders = false
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: active ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 13))
+                    .foregroundStyle(active ? Theme.accent : Theme.textMute)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(provider.name)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(Theme.text)
+                    Text(provider.baseURL)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(Theme.textMute)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if !active && store.settings.providers.count > 1 {
+                    Button {
+                        Haptics.tap()
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            store.deleteProvider(provider.id)
+                        }
+                        syncFieldsFromStore()
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textMute)
+                            .frame(width: 30, height: 30)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(active ? Theme.panelHigh : .clear)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Поля формы после переключения провайдера.
+    private func syncFieldsFromStore() {
+        baseURL = store.settings.baseURL
+        apiKey = store.settings.apiKey
+        model = store.settings.model
+        showModels = false
+        modelQuery = ""
     }
 
     private var temperatureHint: String {
@@ -542,6 +697,7 @@ struct SettingsScreen: View {
         next.model = pickedModel.isEmpty ? (store.models.first ?? KnownModels.fallback[0]) : pickedModel
         next.systemPrompt = systemPrompt
         store.settings = next
+        store.syncActiveProviderFields()
         store.flushSettings()
         Haptics.success()
         // ответ на 128k модель может не осилить — шлюз тогда ответит отказом.

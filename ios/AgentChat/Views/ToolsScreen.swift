@@ -401,19 +401,57 @@ struct ConsoleScreen: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
 
-    @State private var code = "print('Привет из Python!')"
+    @State private var code = "ls"
     @State private var running = false
+
+    private var placeholder: String {
+        switch store.consoleLang {
+        case .shell: return "ls\ncat index.html\npython print(2+2)\nnode console.log(1+1)"
+        case .python: return "print('Привет из Python!')"
+        case .js: return "console.log('Привет из JS!')"
+        }
+    }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    ForEach(AppStore.ConsoleLang.allCases, id: \.self) { lang in
+                        let active = store.consoleLang == lang
+                        Button {
+                            Haptics.tap()
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                store.consoleLang = lang
+                                code = placeholder
+                            }
+                        } label: {
+                            Text(lang.rawValue)
+                                .font(.system(size: 12.5, weight: active ? .semibold : .regular, design: .monospaced))
+                                .foregroundStyle(active ? .white : Theme.textDim)
+                                .padding(.horizontal, 14)
+                                .frame(height: 30)
+                                .background(
+                                    Capsule().fill(active ? Theme.accent : Theme.panel)
+                                )
+                                .overlay(Capsule().strokeBorder(Theme.strokeSoft, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer()
+                    Text(store.consoleLang == .shell ? "команды ОС" : (store.consoleLang == .python ? "Pyodide" : "JavaScriptCore"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.textMute)
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(store.console.reversed()) { entry in
                             entryView(entry)
                         }
                         if store.console.isEmpty {
-                            Text("Пусто. Напиши код ниже или попроси агента посчитать что-нибудь.")
+                            Text(store.consoleLang == .shell ? "Пусто. Введи команду: ls, cat, grep, python …" : "Пусто. Напиши код ниже или попроси агента посчитать что-нибудь.")
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(Theme.textMute)
                                 .padding(.top, 30)
@@ -460,7 +498,7 @@ struct ConsoleScreen: View {
                 .padding(.bottom, 10)
             }
             .background(AppBackground().ignoresSafeArea())
-            .navigationTitle("Python")
+            .navigationTitle(store.consoleLang == .shell ? "Терминал" : (store.consoleLang == .python ? "Python" : "JavaScript"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

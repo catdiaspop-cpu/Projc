@@ -78,6 +78,51 @@ final class PythonBridge: NSObject, ObservableObject, WKScriptMessageHandler, WK
         return view
     }
 
+    // ── JavaScript ──────────────────────────────────────────
+    /// Выполняет JS в том же WebView (WebKit), без загрузки Pyodide.
+    /// Возвращает то, что попало в console.log, плюс значение выражения.
+    func runJS(_ code: String, timeout: TimeInterval = 20) async -> String {
+        guard let view = webView else {
+            // WebView ещё не создан — поднимаем страницу без Pyodide
+            let fresh = makeWebView()
+            webView = fresh
+            fresh.loadHTMLString("<!doctype html><html><body><script>window.webkit=window.webkit;</script></body></html>", baseURL: nil)
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            return await runJS(code, timeout: timeout)
+        }
+        let id = UUID().uuidString
+        let payload = Self.escapeForJS(code)
+        let js = """
+        (function(){
+          var out = [];
+          var oldLog = console.log;
+          console.log = function() { out.push(Array.prototype.slice.call(arguments).join(' ')); };
+          var result, error = '';
+          try { result = eval(`\(payload)`); } catch (e) { error = String(e); }
+          console.log = oldLog;
+          var text = out.join('\\n');
+          if (result !== undefined) { text += (text ? '\\n' : '') + String(result); }
+          if (error) { text = 'ОШИБКА: ' + error; }
+          window.webkit.messageHandlers.py.postMessage({ type: 'result', id: '\(id)', ok: !error, stdout: text, stderr: '' });
+        })();
+        """
+        let result: String = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
+            pending[id] = cont
+            view.evaluateJavaScript(js) { _, error in
+                if let error {
+                    Task { @MainActor in
+                        self.finish(id, "ОШИБКА запуска JS: \(error.localizedDescription)")
+                    }
+                }
+            }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                self.finish(id, "ОШИБКА: JS не ответил за \(Int(timeout)) с.")
+            }
+        }
+        return result
+    }
+
     // ── Выполнение кода ─────────────────────────────────────
     /// Запускает Python-код и возвращает человекочитаемый результат.
     func run(_ code: String, timeout: TimeInterval = 45) async -> String {

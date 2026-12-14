@@ -72,6 +72,12 @@ struct Settings: Codable, Equatable {
     /// аккуратно переносить длинные блоки кода
     var wrapCode: Bool = true
 
+    // провайдеры
+    /// сохранённые подключения: можно переключаться, не переписывая поля
+    var providers: [Provider] = Provider.defaults
+    /// id выбранного провайдера
+    var activeProviderID: String = Provider.defaults[0].id
+
     // параметры запроса
     /// отдельная модель для суб-агентов (пусто — та же, что основная)
     var subagentModel: String = ""
@@ -120,6 +126,8 @@ struct Settings: Codable, Equatable {
         wrapCode = (try? c.decode(Bool.self, forKey: .wrapCode)) ?? true
         subagentModel = (try? c.decode(String.self, forKey: .subagentModel)) ?? ""
         maxRounds = (try? c.decode(Int.self, forKey: .maxRounds)) ?? defaults.maxRounds
+        providers = (try? c.decode([Provider].self, forKey: .providers)) ?? Provider.defaults
+        activeProviderID = (try? c.decode(String.self, forKey: .activeProviderID)) ?? defaults.activeProviderID
         temperature = (try? c.decode(Double.self, forKey: .temperature)) ?? defaults.temperature
         maxTokens = (try? c.decode(Int.self, forKey: .maxTokens)) ?? defaults.maxTokens
     }
@@ -145,6 +153,35 @@ struct ConsoleEntry: Identifiable, Equatable {
     var code: String
     var output: String
     var ok: Bool
+}
+
+// ── Провайдер (подключение к шлюзу) ──────────────────────────
+/// Одно подключение: адрес, ключ, выбранная модель и кэш списка моделей,
+/// чтобы не тянуть /v1/models каждый раз.
+struct Provider: Identifiable, Codable, Equatable {
+    var id: String = UUID().uuidString
+    var name: String
+    var baseURL: String
+    var apiKey: String = ""
+    var model: String = ""
+    /// кэш списка моделей провайдера (в памяти, персистится отдельно)
+    var models: [String] = []
+    var modelsAt: Date?
+
+    static let defaults: [Provider] = [
+        Provider(id: "agentrouter", name: "AgentRouter",
+                 baseURL: "https://agentrouter.org/v1", model: "gpt-5.6-sol",
+                 models: KnownModels.fallback),
+        Provider(id: "openai", name: "OpenAI",
+                 baseURL: "https://api.openai.com/v1", model: "gpt-4o",
+                 models: ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "o4-mini"]),
+        Provider(id: "openrouter", name: "OpenRouter",
+                 baseURL: "https://openrouter.ai/api/v1", model: "",
+                 models: []),
+        Provider(id: "local", name: "Свой сервер",
+                 baseURL: "http://192.168.1.10:11434/v1", model: "",
+                 models: []),
+    ]
 }
 
 // ── Модели шлюза ─────────────────────────────────────────────
