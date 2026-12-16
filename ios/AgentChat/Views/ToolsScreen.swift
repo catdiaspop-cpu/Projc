@@ -219,6 +219,11 @@ struct ToolsScreen: View {
                     .foregroundStyle(Theme.textMute)
             }
 
+            Text("Протокол AgentChat Tools v2: define_tool с runtime python | js | shell | http, или файл .agentchat/tools.json в проекте — инструменты подхватятся сами.")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.textMute)
+                .fixedSize(horizontal: false, vertical: true)
+
             if store.customTools.isEmpty {
                 Text("Пока пусто. Попроси агента: «сделай инструмент word_count, который считает слова» — и он появится здесь.")
                     .font(.system(size: 11.5))
@@ -235,11 +240,9 @@ struct ToolsScreen: View {
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(Theme.textMute)
                                 .lineLimit(2)
-                            if !tool.params.isEmpty {
-                                Text("args: " + tool.params.joined(separator: ", "))
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(Theme.textMute.opacity(0.8))
-                            }
+                            Text(tool.runtime + (tool.params.isEmpty ? "" : " · args: " + tool.params.joined(separator: ", ")))
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(Theme.accent2.opacity(0.9))
                         }
                         Spacer()
                         Button {

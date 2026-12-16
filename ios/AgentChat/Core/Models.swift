@@ -87,9 +87,6 @@ struct Settings: Codable, Equatable {
     var temperature: Double = 0.7
     /// предел ответа в токенах: до 128k, если модель столько держит
     var maxTokens: Int = 8192
-    /// Эмуляция официального клиента: заголовки официального SDK.
-    /// Некоторым шлюзам так спокойнее отдавать tool-calling и стрим.
-    var officialClientMode: Bool = false
 
     var isConfigured: Bool {
         !apiKey.trimmingCharacters(in: .whitespaces).isEmpty && hasValidURL
@@ -133,7 +130,6 @@ struct Settings: Codable, Equatable {
         activeProviderID = (try? c.decode(String.self, forKey: .activeProviderID)) ?? defaults.activeProviderID
         temperature = (try? c.decode(Double.self, forKey: .temperature)) ?? defaults.temperature
         maxTokens = (try? c.decode(Int.self, forKey: .maxTokens)) ?? defaults.maxTokens
-        officialClientMode = (try? c.decode(Bool.self, forKey: .officialClientMode)) ?? false
     }
 }
 
@@ -146,8 +142,41 @@ struct CustomTool: Identifiable, Codable, Equatable {
     var description: String
     /// имена аргументов
     var params: [String] = []
-    /// Python-код. Внутри доступны `args` (dict) и `print` → stdout.
+    /// Тело инструмента. Зависит от runtime:
+    /// python — код с `args` (dict) и print; js — код с `args` и console.log;
+    /// shell — команды мини-ОС с подстановкой {{аргумент}};
+    /// http — тело запроса (может быть пустым), адрес в `url`.
     var code: String
+    /// Исполнитель: python | js | shell | http
+    var runtime: String = "python"
+    /// Для runtime http: адрес с подстановками {{аргумент}}
+    var url: String = ""
+    /// Для runtime http: GET | POST | PUT | DELETE
+    var method: String = "GET"
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, description, params, code, runtime, url, method
+    }
+
+    init(id: UUID = UUID(), name: String, description: String, params: [String] = [],
+         code: String, runtime: String = "python", url: String = "", method: String = "GET") {
+        self.id = id; self.name = name; self.description = description
+        self.params = params; self.code = code; self.runtime = runtime
+        self.url = url; self.method = method
+    }
+
+    /// Старые сохранённые инструменты не знают новых полей — читаем мягко.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        description = (try? c.decode(String.self, forKey: .description)) ?? ""
+        params = (try? c.decode([String].self, forKey: .params)) ?? []
+        code = (try? c.decode(String.self, forKey: .code)) ?? ""
+        runtime = (try? c.decode(String.self, forKey: .runtime)) ?? "python"
+        url = (try? c.decode(String.self, forKey: .url)) ?? ""
+        method = (try? c.decode(String.self, forKey: .method)) ?? "GET"
+    }
 }
 
 // ── Запись консоли ───────────────────────────────────────────

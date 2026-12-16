@@ -103,6 +103,37 @@ enum WebTools {
         }
     }
 
+    /// HTTP-инструмент протокола: {{аргумент}} подставляется из args
+    /// (в URL — с percent-encoding, в тело — как есть).
+    static func request(url rawURL: String, method: String, body: String,
+                        args: [String: String]) async -> String {
+        var urlString = rawURL
+        var bodyText = body
+        for (key, value) in args {
+            let encoded = value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? value
+            urlString = urlString.replacingOccurrences(of: "{{\(key)}}", with: encoded)
+            bodyText = bodyText.replacingOccurrences(of: "{{\(key)}}", with: value)
+        }
+        guard let url = URL(string: urlString) else { return "ОШИБКА http: плохой URL \(urlString)" }
+        var request = URLRequest(url: url)
+        request.httpMethod = method.uppercased()
+        request.timeoutInterval = 20
+        request.setValue("AgentChat-Tool/2.0", forHTTPHeaderField: "User-Agent")
+        if !bodyText.isEmpty && request.httpMethod != "GET" {
+            request.httpBody = Data(bodyText.utf8)
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        do {
+            let (data, response) = try await session.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let text = String(decoding: data, as: UTF8.self)
+            let clipped = text.count > 5_000 ? String(text.prefix(5_000)) + "\n… (сокращено)" : text
+            return "HTTP \(code)\n\(clipped)"
+        } catch {
+            return "ОШИБКА http: \(error.localizedDescription)"
+        }
+    }
+
     static func stripTags(_ html: String) -> String {
         var s = html
         // вырезаем script/style целиком

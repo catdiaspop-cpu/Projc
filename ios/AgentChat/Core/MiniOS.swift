@@ -6,8 +6,8 @@ import Foundation
 //  Файлы проекта — это «диск». Поверх него — команды в духе Unix:
 //  ls, cd, pwd, cat, head, tail, touch, mkdir, rm, mv, cp, echo,
 //  grep, wc, find, tree, stat, df, date, uname, history, clear,
-//  help. Конвейеры через `|` и перенаправление `>` не поддерживаются
-//  намеренно: модель может вызвать инструмент напрямую и точнее.
+//  help. Цепочки через `;` и `&&` поддерживаются, `$?` — код
+//  завершения предыдущей команды.
 //
 //  `python <код>` и `node <код>` уходят во внешние исполнители
 //  (Pyodide / JavaScriptCore), а `sh` повторяет команды из истории.
@@ -84,8 +84,61 @@ enum MiniOS {
         return parts.joined(separator: "/")
     }
 
-    /// Выполнить одну команду. Python/JS ловим отдельно — их исполняет AppStore.
+    /// Код завершения последней команды — для `$?` в цепочках.
+    private static var lastCode: [String: Int] = [:]
+
+    /// Разрезать строку на команды по `;` и `&&` вне кавычек.
+    static func splitChain(_ line: String) -> [String] {
+        var out: [String] = []
+        var current = ""
+        var quote: Character?
+        var i = line.startIndex
+        while i < line.endIndex {
+            let ch = line[i]
+            if let q = quote {
+                current.append(ch)
+                if ch == q { quote = nil }
+                i = line.index(after: i); continue
+            }
+            if ch == "\"" || ch == "'" { quote = ch; current.append(ch); i = line.index(after: i); continue }
+            if ch == ";" {
+                out.append(current); current = ""
+                i = line.index(after: i); continue
+            }
+            if ch == "&" {
+                let next = line.index(after: i)
+                if next < line.endIndex && line[next] == "&" {
+                    out.append(current); current = ""
+                    i = line.index(after: next); continue
+                }
+            }
+            current.append(ch)
+            i = line.index(after: i)
+        }
+        out.append(current)
+        return out.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// Выполнить строку: поддерживаем цепочки `cmd1; cmd2` и `cmd1 && cmd2`,
+    /// подстановку `$?` и игнорируем флаги вроде -la.
     static func run(_ line: String, workspace: String, history: [String]) -> ShellResult {
+        let parts = splitChain(line)
+        guard parts.count > 1 else { return runSingle(line, workspace: workspace, history: history) }
+        var outputs: [String] = []
+        var ok = true
+        for part in parts {
+            let expanded = part.replacingOccurrences(of: "$?", with: String(lastCode[workspace] ?? 0))
+            let result = runSingle(expanded, workspace: workspace, history: history)
+            lastCode[workspace] = result.ok ? 0 : 1
+            if !result.output.isEmpty { outputs.append(result.output) }
+            ok = result.ok
+            if result.output == "__clear__" { return result }
+        }
+        return ShellResult(output: outputs.joined(separator: "\n"), ok: ok)
+    }
+
+    /// Выполнить одну команду. Python/JS ловим отдельно — их исполняет AppStore.
+    static func runSingle(_ line: String, workspace: String, history: [String]) -> ShellResult {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return ShellResult(output: "", ok: true) }
         let args = tokenize(trimmed)
@@ -98,7 +151,7 @@ enum MiniOS {
             return ShellResult(output: "/" + (dir.isEmpty ? "" : dir), ok: true)
 
         case "ls":
-            let target = rest.first ?? ""
+            let target = rest.first(where: { !$0.hasPrefix("-") }) ?? ""
             let path = target.isEmpty ? currentDir(workspace) : (resolve(workspace, target) ?? currentDir(workspace))
             let entries = WorkspaceService.list(workspace, path: path)
             if entries.isEmpty { return ShellResult(output: "(пусто)", ok: true) }

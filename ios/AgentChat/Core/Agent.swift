@@ -288,11 +288,14 @@ enum AgentProtocol {
         ToolSpec(name: "append", description: "Дописать текст в конец файла, не перезаписывая его",
                  parameters: [.init(name: "path", description: nil, required: true),
                               .init(name: "content", description: "что дописать", required: true)]),
-        ToolSpec(name: "define_tool", description: "Создать новый инструмент, который потом можно вызывать по имени. Тело — Python-код с аргументами в args",
+        ToolSpec(name: "define_tool", description: "Создать новый инструмент (протокол AgentChat Tools v2) и вызывать его по имени. runtime: python (args-dict, print), js (args, console.log), shell (команды мини-ОС, подстановка {{аргумент}}), http (запрос на url с {{аргумент}}, code — тело запроса)",
                  parameters: [.init(name: "name", description: "имя инструмента, латиницей без пробелов", required: true),
                               .init(name: "description", description: "что делает инструмент", required: true),
                               .init(name: "params", description: "имена аргументов через запятую", required: false),
-                              .init(name: "code", description: "Python-код инструмента, аргументы в args[\"имя\"]", required: true)]),
+                              .init(name: "runtime", description: "python | js | shell | http, по умолчанию python", required: false),
+                              .init(name: "url", description: "для runtime http: адрес, можно с {{аргумент}}", required: false),
+                              .init(name: "method", description: "для runtime http: GET/POST/PUT/DELETE", required: false),
+                              .init(name: "code", description: "тело инструмента под выбранный runtime", required: true)]),
     ]
 
     // ── Инструкция для модели ───────────────────────────────
@@ -318,7 +321,13 @@ enum AgentProtocol {
         8. Факты, новости, документация — web_search (DuckDuckGo), страницу целиком — web_fetch.
            Не выдумывай то, что можно проверить поиском.
         9. Быстрые команды по проекту — shell (ls/cat/grep/find), вычисления без Python — js.
-        10. Если задача повторяется — создай свой инструмент через define_tool
+        10. Вызывай ТОЛЬКО инструменты из списка. Не выдумывай имён вроде
+           run_hello: такого инструмента нет, получишь ошибку.
+        11. Свои инструменты — протокол AgentChat Tools v2:
+           define_tool(name, runtime, params, code/url) с runtime python|js|shell|http,
+           либо файл .agentchat/tools.json в проекте: {"tools":[{name, description,
+           runtime, params, code, url, method}]} — подхватится сам.
+        12. Если задача повторяется — создай свой инструмент через define_tool
            (тело на Python, аргументы в args["имя"]) и вызывай его по имени.
         \(canRun ? "7. Превью можно проверить вызовом run." : "")
         """
@@ -541,7 +550,7 @@ struct AgentRunner {
             let step = perform(call)
             return step.kind == .error ? "ОШИБКА: " + step.result : "ГОТОВО: " + step.result
         default:
-            return "неизвестный инструмент"
+            return "ОШИБКА: инструмента «\(call.tool)» не существует. Не выдумывай имена: доступны list, read, write, replace, append, create, delete, move, search, stats, delegate, python, js, shell, web_search, web_fetch, define_tool и созданные через define_tool."
         }
     }
 }

@@ -415,12 +415,6 @@ struct SettingsScreen: View {
     // ── Параметры ответа ─────────────────────────────────────
     private var generationSection: some View {
         section("Ответ модели") {
-            field("Официальный клиент", hint: "эмулировать заголовки официального SDK — некоторым шлюзам так надёжнее") {
-                Toggle("", isOn: binding(\.officialClientMode))
-                    .labelsHidden()
-                    .tint(Theme.accent)
-            }
-
             field("Температура", hint: temperatureHint) {
                 VStack(spacing: 4) {
                     Slider(value: binding(\.temperature), in: 0...1.5, step: 0.05)

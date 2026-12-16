@@ -473,6 +473,7 @@ final class AppStore: ObservableObject {
                           toolsEnabled initialTools: Bool = true) async throws {
         guard let workspace = activeChat?.workspaceID else { throw APIError.badResponse }
         WorkspaceService.ensure(workspace)
+        loadManifestTools(workspace: workspace)
         let runner = AgentRunner(workspaceID: workspace)
 
         var systemExtra = AgentProtocol.systemPrompt(
@@ -623,7 +624,9 @@ final class AppStore: ObservableObject {
                         results.append(.toolResult(id: call.id, content: "ОШИБКА: не указано имя"))
                         continue
                     }
-                    guard !code.isEmpty, !AgentProtocol.isKnownTool(name) else {
+                    let runtimeWanted = (call.args["runtime"] ?? "python").lowercased()
+                    guard (!code.isEmpty || (runtimeWanted == "http" && !(call.args["url"] ?? "").isEmpty)),
+                          !AgentProtocol.isKnownTool(name) else {
                         let step = AgentStep(kind: .error, target: name,
                                              result: AgentProtocol.isKnownTool(name) ? "имя занято" : "нет кода")
                         self.patch(at: position) { $0.steps.append(step) }
@@ -638,7 +641,10 @@ final class AppStore: ObservableObject {
                         name: name,
                         description: call.args["description"] ?? "пользовательский инструмент",
                         params: params,
-                        code: code
+                        code: code,
+                        runtime: (call.args["runtime"] ?? "python").lowercased(),
+                        url: call.args["url"] ?? "",
+                        method: (call.args["method"] ?? "GET").uppercased()
                     )
                     upsertCustomTool(tool)
                     executed += 1
@@ -649,7 +655,7 @@ final class AppStore: ObservableObject {
                 }
 
                 // ── вызов пользовательского инструмента ──
-                if let custom = customTools.first(where: { $0.name == call.tool }) {
+                if let custom = (customTools + manifestTools).first(where: { $0.name == call.tool }) {
                     agentActivity = "инструмент: " + custom.name
                     let output = await runCustomTool(custom, args: call.args)
                     executed += 1
@@ -809,10 +815,47 @@ final class AppStore: ObservableObject {
     }
 
     // ── Свои инструменты и консоль ───────────────────────────
+    /// Инструменты из манифеста проекта `.agentchat/tools.json` —
+    /// протокол AgentChat Tools v2: обычный JSON-файл в проекте.
+    @Published var manifestTools: [CustomTool] = []
+
+    /// Прочитать манифест инструментов текущего проекта.
+    func loadManifestTools(workspace: String) {
+        guard let raw = WorkspaceService.read(workspace, path: ".agentchat/tools.json")
+                ?? WorkspaceService.read(workspace, path: "tools.json"),
+              let data = raw.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) else {
+            manifestTools = []
+            return
+        }
+        let items: [[String: Any]]
+        if let dict = root as? [String: Any] {
+            items = (dict["tools"] as? [[String: Any]]) ?? [dict]
+        } else {
+            items = (root as? [[String: Any]]) ?? []
+        }
+        manifestTools = items.compactMap { item in
+            guard let name = (item["name"] as? String)?.lowercased(), !name.isEmpty else { return nil }
+            let params: [String]
+            if let list = item["params"] as? [String] { params = list }
+            else if let dict = item["params"] as? [String: Any] { params = Array(dict.keys) }
+            else { params = [] }
+            return CustomTool(
+                name: name,
+                description: (item["description"] as? String) ?? (item["desc"] as? String) ?? "инструмент из манифеста",
+                params: params,
+                code: (item["code"] as? String) ?? (item["body"] as? String) ?? "",
+                runtime: ((item["runtime"] as? String) ?? "python").lowercased(),
+                url: (item["url"] as? String) ?? "",
+                method: ((item["method"] as? String) ?? "GET").uppercased()
+            )
+        }
+    }
+
     /// Все инструменты для запроса: встроенные + созданные агентом.
     var allToolSpecs: [ToolSpec] {
         var specs = AgentProtocol.toolSpecs
-        for tool in customTools {
+        for tool in customTools + manifestTools {
             specs.append(
                 ToolSpec(
                     name: tool.name,
@@ -851,17 +894,34 @@ final class AppStore: ObservableObject {
 
     /// Вызов пользовательского инструмента: его Python-код получает `args`
     /// (dict) и позицию проекта в `project_dir`.
+    /// Протокол AgentChat Tools v2: один инструмент — четыре исполнителя.
+    /// python: args-dict + print · js: args-объект + console.log ·
+    /// shell: команды мини-ОС с {{подстановкой}} · http: запрос на url.
     private func runCustomTool(_ tool: CustomTool, args: [String: String]) async -> String {
         let jsArgs = (try? JSONSerialization.data(withJSONObject: args, options: [.sortedKeys]))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        let dir = WorkspaceService.absolutePath(activeChat?.workspaceID ?? "")
-        let wrapped = """
-        project_dir = \(Self.pythonString(dir))
-        args = \(jsArgs)
-        \(tool.code)
-        """
-        let output = await python.run(wrapped)
-        return output
+        let workspace = activeChat?.workspaceID ?? ""
+        switch tool.runtime.lowercased() {
+        case "js", "javascript":
+            return await python.runJS("const args = \(jsArgs);\n" + tool.code)
+        case "shell", "sh":
+            var command = tool.code
+            for (key, value) in args {
+                command = command.replacingOccurrences(of: "{{\(key)}}", with: value)
+            }
+            return await runShell(command, workspace: workspace)
+        case "http":
+            guard !tool.url.isEmpty else { return "ОШИБКА http-инструмента: не указан url" }
+            return await WebTools.request(url: tool.url, method: tool.method, body: tool.code, args: args)
+        default:
+            let dir = WorkspaceService.absolutePath(workspace)
+            let wrapped = """
+            project_dir = \(Self.pythonString(dir))
+            args = \(jsArgs)
+            \(tool.code)
+            """
+            return await python.run(wrapped)
+        }
     }
 
     /// Строка в виде Python-литерала (без экранирования Swift-кавычек).
@@ -911,6 +971,17 @@ final class AppStore: ObservableObject {
     func runShell(_ line: String, workspace: String) async -> String {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
+        // цепочка `a; b && c`: выполняем по частям, чтобы python/node
+        // внутри тоже работали, а не уезжали в Pyodide как текст
+        let chain = MiniOS.splitChain(trimmed)
+        if chain.count > 1 {
+            var outs: [String] = []
+            for part in chain {
+                let output = await runShell(part, workspace: workspace)
+                if !output.isEmpty { outs.append(output) }
+            }
+            return outs.joined(separator: "\n")
+        }
         shellHistory.append(trimmed)
         if shellHistory.count > 100 { shellHistory.removeFirst(shellHistory.count - 100) }
 
@@ -1281,13 +1352,6 @@ final class AppStore: ObservableObject {
         request.setValue("Bearer " + settings.apiKey.trimmingCharacters(in: .whitespaces),
                          forHTTPHeaderField: "Authorization")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        if settings.officialClientMode {
-            // простая эмуляция официального клиента (OpenAI SDK):
-            // те же заголовки, что шлёт официальный python/JS клиент
-            request.setValue("openai-python/1.55.0", forHTTPHeaderField: "User-Agent")
-            request.setValue("python", forHTTPHeaderField: "X-Stainless-Lang")
-            request.setValue("Python", forHTTPHeaderField: "X-Stainless-Package-Version")
-        }
         request.timeoutInterval = 180
         request.httpBody = try JSONEncoder().encode(payload)
         return request

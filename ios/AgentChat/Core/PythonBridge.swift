@@ -188,7 +188,10 @@ final class PythonBridge: NSObject, ObservableObject, WKScriptMessageHandler, WK
         }
         let id = UUID().uuidString
         let payload = Self.escapeForJS(code)
-        let js = "window.agentchatRun('\(id)', `\(payload)`);"
+        // IIFE обязателен: agentchatRun — async, а evaluateJavaScript
+        // падает на возвращённом Promise («unsupported type») и результат
+        // через postMessage терялся. Отсюда «ОШИБКА запуска» на пустом месте.
+        let js = "(function(){ window.agentchatRun('\(id)', `\(payload)`); })();"
         return await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
             pending[id] = cont
             webView?.evaluateJavaScript(js) { _, error in
