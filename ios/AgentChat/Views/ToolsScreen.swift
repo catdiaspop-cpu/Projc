@@ -27,6 +27,12 @@ struct ToolsScreen: View {
               detail: "находит строку во всех файлах и показывает номер строки", tint: Theme.accent),
         .init(icon: "square.and.pencil", title: "Точечные правки",
               detail: "replace меняет только нужный фрагмент", tint: Theme.accent),
+        .init(icon: "globe", title: "Веб-поиск DuckDuckGo",
+              detail: "новости, факты, документация — мгновенно и без ключа", tint: Theme.mint),
+        .init(icon: "doc.text.magnifyingglass", title: "Чтение страниц",
+              detail: "web_fetch скачивает страницу и отдаёт чистый текст", tint: Theme.mint),
+        .init(icon: "terminal", title: "Мини-ОС и JS",
+              detail: "shell-команды по проекту и мгновенный JavaScript без движка", tint: Theme.amber),
         .init(icon: "terminal.fill", title: "Python-консоль",
               detail: "считает, парсит, проверяет данные; код возвращает stdout", tint: Theme.amber),
         .init(icon: "puzzlepiece.extension.fill", title: "Свои инструменты",
@@ -157,6 +163,20 @@ struct ToolsScreen: View {
                     Label("Открыть консоль", systemImage: "chevron.left.forwardslash.chevron.right")
                 }
                 .buttonStyle(PrimaryButtonStyle())
+            }
+
+            if store.python.loading {
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: store.python.loadProgress)
+                        .tint(Theme.accent)
+                    HStack {
+                        Text(store.python.loadStage.isEmpty ? "загружаю…" : store.python.loadStage)
+                        Spacer()
+                        Text("\(store.python.loadSeconds) c")
+                    }
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Theme.textMute)
+                }
             }
 
             if let error = store.python.lastError {

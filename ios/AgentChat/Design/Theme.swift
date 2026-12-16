@@ -8,44 +8,45 @@ import SwiftUI
 enum Theme {
 
     // ── Цвета ────────────────────────────────────────────────
-    // Почти чёрный графит с синей подсветкой снизу — спокойно, как в Gemini.
-    static let bg        = Color(hex: 0x050607)
-    static let bgSoft    = Color(hex: 0x0C0D10)
-    static let panel     = Color(hex: 0x16181D)
-    static let panelHigh = Color(hex: 0x21242B)
-    static let stroke    = Color(hex: 0x2C3038)
-    static let strokeSoft = Color(hex: 0x1E2127)
+    // Собственная идентичность: глубокий графит + «вольтовый» лайм.
+    // Не копируем ни Gemini, ни ChatGPT — тёмная рабочая поверхность,
+    // один яркий сигнальный цвет, тёплый текст.
+    static let bg        = Color(hex: 0x070807)
+    static let bgSoft    = Color(hex: 0x0D0E0B)
+    static let panel     = Color(hex: 0x141511)
+    static let panelHigh = Color(hex: 0x1E201A)
+    static let stroke    = Color(hex: 0x2E3026)
+    static let strokeSoft = Color(hex: 0x22241D)
 
     static let text      = Color(hex: 0xF3F5F8)
     static let textDim   = Color(hex: 0xA8B0BC)
     static let textMute  = Color(hex: 0x6E7683)
 
-    /// Акцент приложения — глубокий синий из Gemini, не фиолетовый неон.
-    static let accent    = Color(hex: 0x4C8DF6)
-    static let accent2   = Color(hex: 0x8B7CF6)
+    /// Акцент — сигнальный вольт: виден на графите с любого расстояния.
+    static let accent    = Color(hex: 0xC8F04B)
+    static let accent2   = Color(hex: 0x57D9C5)
     static let mint      = Color(hex: 0x5AD392)
     static let amber     = Color(hex: 0xE8B44A)
     static let rose      = Color(hex: 0xF0737F)
 
-    /// Синее свечение снизу экрана — главный приём фона.
-    static let glow      = Color(hex: 0x2847A8)
-    static let glowSoft  = Color(hex: 0x1B3C86)
+    /// Тёплое свечение снизу — подпись фона, а не чужая тема.
+    static let glow      = Color(hex: 0x3A4A12)
+    static let glowSoft  = Color(hex: 0x24300C)
 
     static let accentGradient = LinearGradient(
-        colors: [Color(hex: 0x4C8DF6), Color(hex: 0x6B8CF8)],
+        colors: [Color(hex: 0xC8F04B), Color(hex: 0x57D9C5)],
         startPoint: .topLeading, endPoint: .bottomTrailing
     )
 
-    /// Пузырь пользователя: синий, плотный, как «Сменить» в Gemini.
+    /// Пузырь пользователя: тёмная олива — свой цвет, не синий чужой.
     static let userBubble = LinearGradient(
-        colors: [Color(hex: 0x2C4A9A), Color(hex: 0x25407F)],
+        colors: [Color(hex: 0x2E3A16), Color(hex: 0x232C11)],
         startPoint: .top, endPoint: .bottom
     )
 
-    /// Четырёхлучевая звезда-искра: градиент от синего к тёплому.
+    /// Искра бренда: вольт → бирюза → тёплый янтарь.
     static let sparkGradient = LinearGradient(
-        colors: [Color(hex: 0x6FA8FF), Color(hex: 0xA78BFA),
-                 Color(hex: 0xF5A3C7), Color(hex: 0xF7C873)],
+        colors: [Color(hex: 0xC8F04B), Color(hex: 0x57D9C5), Color(hex: 0xF7C873)],
         startPoint: .topTrailing, endPoint: .bottomLeading
     )
 
@@ -153,7 +154,7 @@ struct PrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(Color(hex: 0x131603))
             .frame(maxWidth: .infinity)
             .frame(height: 52)
             .background(
@@ -222,8 +223,7 @@ extension View {
 
 
 // ── Фон приложения ──────────────────────────────────────────
-/// Почти чёрный верх и мягкое синее свечение снизу — тот самый вид
-/// из Gemini, только без лишних пятен по центру.
+/// Почти чёрный верх и мягкое вольтовое свечение снизу.
 struct AppBackground: View {
     var glow: Color = Theme.glow
 

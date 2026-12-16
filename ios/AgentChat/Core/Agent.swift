@@ -23,6 +23,14 @@ struct AgentStep: Identifiable, Codable, Equatable {
         case python
         /// пользовательский инструмент
         case custom
+        /// поиск в интернете (DuckDuckGo)
+        case web
+        /// чтение веб-страницы
+        case fetch
+        /// команда мини-ОС
+        case shell
+        /// JavaScript
+        case js
     }
 
     var id = UUID()
@@ -49,6 +57,10 @@ struct AgentStep: Identifiable, Codable, Equatable {
         case .stats: return "chart.pie"
         case .python: return "terminal.fill"
         case .custom: return "puzzlepiece.extension.fill"
+        case .web: return "globe"
+        case .fetch: return "doc.text.magnifyingglass"
+        case .shell: return "terminal"
+        case .js: return "chevron.left.forwardslash.chevron.right"
         case .error: return "exclamationmark.triangle"
         }
     }
@@ -69,6 +81,10 @@ struct AgentStep: Identifiable, Codable, Equatable {
         case .stats: return "проект"
         case .python: return "python"
         case .custom: return "инструмент"
+        case .web: return "веб-поиск"
+        case .fetch: return "страница"
+        case .shell: return "оболочка"
+        case .js: return "js"
         case .error: return "ошибка"
         }
     }
@@ -119,6 +135,8 @@ enum AgentProtocol {
         "list", "список", "ls", "run", "проверить", "note", "план",
         "search", "поиск", "grep", "stats", "статистика", "delegate", "субагент", "subagent",
         "python", "py", "define_tool",
+        "web_search", "web", "поиск_в_сети", "web_fetch", "fetch", "shell", "sh", "js", "javascript",
+        "append", "дописать",
     ]
 
     static func isKnownTool(_ tool: String) -> Bool { knownTools.contains(tool.lowercased()) }
@@ -259,6 +277,17 @@ enum AgentProtocol {
                               .init(name: "path", description: "файл или папка, если важна конкретная часть", required: false)]),
         ToolSpec(name: "python", description: "Выполнить Python-код и получить stdout/stderr. Подходит для расчётов, парсинга и работы с файлами",
                  parameters: [.init(name: "code", description: "Python-код; print() уходит в результат", required: true)]),
+        ToolSpec(name: "web_search", description: "Поиск в интернете (DuckDuckGo, без ключа): новости, факты, документация. Результат — заголовки, ссылки и сниппеты",
+                 parameters: [.init(name: "query", description: "поисковый запрос", required: true)]),
+        ToolSpec(name: "web_fetch", description: "Прочитать веб-страницу и вернуть её текст",
+                 parameters: [.init(name: "url", description: "адрес страницы", required: true)]),
+        ToolSpec(name: "shell", description: "Команда локальной мини-ОС по файлам проекта: ls, cd, cat, grep, find, tree, wc, echo > файл, python <файл>, node <файл>",
+                 parameters: [.init(name: "command", description: "команда, например: ls или grep TODO", required: true)]),
+        ToolSpec(name: "js", description: "Выполнить JavaScript (WebKit) и получить console.log. Быстрее Python, без загрузки движка",
+                 parameters: [.init(name: "code", description: "JS-код; console.log уходит в результат", required: true)]),
+        ToolSpec(name: "append", description: "Дописать текст в конец файла, не перезаписывая его",
+                 parameters: [.init(name: "path", description: nil, required: true),
+                              .init(name: "content", description: "что дописать", required: true)]),
         ToolSpec(name: "define_tool", description: "Создать новый инструмент, который потом можно вызывать по имени. Тело — Python-код с аргументами в args",
                  parameters: [.init(name: "name", description: "имя инструмента, латиницей без пробелов", required: true),
                               .init(name: "description", description: "что делает инструмент", required: true),
@@ -286,7 +315,10 @@ enum AgentProtocol {
            — вызывай delegate: суб-агент вернёт выжимку, и ты не забьёшь себе контекст.
         7. Считать, парсить, проверять данные — вызывай python. Код печатает результат
            через print(), он вернётся тебе. Файлы проекта доступны по пути из поля «Файлы».
-        8. Если задача повторяется — создай свой инструмент через define_tool
+        8. Факты, новости, документация — web_search (DuckDuckGo), страницу целиком — web_fetch.
+           Не выдумывай то, что можно проверить поиском.
+        9. Быстрые команды по проекту — shell (ls/cat/grep/find), вычисления без Python — js.
+        10. Если задача повторяется — создай свой инструмент через define_tool
            (тело на Python, аргументы в args["имя"]) и вызывай его по имени.
         \(canRun ? "7. Превью можно проверить вызовом run." : "")
         """
@@ -366,6 +398,17 @@ struct AgentRunner {
             }
             return .init(kind: existed ? .edit : .write, target: path,
                          result: "\(content.split(separator: "\n").count) строк")
+
+        case "append", "дописать":
+            guard let path = call.args["path"] else {
+                return .init(kind: .error, target: "append", result: "не указан path")
+            }
+            let old = WorkspaceService.read(workspaceID, path: path) ?? ""
+            let content = call.args["content"] ?? ""
+            guard WorkspaceService.write(workspaceID, path: path, content: old + content) else {
+                return .init(kind: .error, target: path, result: "не удалось записать")
+            }
+            return .init(kind: .edit, target: path, result: "дописано \(content.count) символов")
 
         case "replace", "заменить":
             guard let path = call.args["path"],
@@ -494,7 +537,7 @@ struct AgentRunner {
             return "результат python приходит отдельным шагом"
         case "define_tool":
             return "инструмент сохранён и доступен по имени"
-        case "write", "записать", "replace", "заменить", "create", "создать", "delete", "удалить", "move", "переместить":
+        case "write", "записать", "replace", "заменить", "create", "создать", "delete", "удалить", "move", "переместить", "append", "дописать":
             let step = perform(call)
             return step.kind == .error ? "ОШИБКА: " + step.result : "ГОТОВО: " + step.result
         default:

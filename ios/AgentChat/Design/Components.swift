@@ -524,6 +524,10 @@ struct AgentStepsView: View {
             case .python: return "python \(n)"
             case .delegate: return "суб-агент \(n)"
             case .custom: return "свой инструмент \(n)"
+            case .web: return "веб-поиск \(n)"
+            case .fetch: return "страниц \(n)"
+            case .shell: return "команд \(n)"
+            case .js: return "js \(n)"
             case .search: return "поиск \(n)"
             case .stats: return "статистика \(n)"
             default: return nil
@@ -551,6 +555,8 @@ struct AgentStepsView: View {
         case .edit, .search: return Theme.accent
         case .run, .stats, .python: return Theme.amber
         case .delegate, .custom: return Theme.accent2
+        case .web, .fetch: return Theme.mint
+        case .shell, .js: return Theme.amber
         default: return Theme.textDim
         }
     }

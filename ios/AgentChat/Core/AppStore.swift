@@ -500,8 +500,18 @@ final class AppStore: ObservableObject {
             var reply: AgentReply
             do {
                 do {
+                    // стрим: слова и шаги появляются сразу, а не после
+                    // полного круга. Результаты инструментов видны в ленте
+                    // в тот же момент, когда выполнены.
+                    let thinkBase = self.messages.last?.thinking ?? ""
                     reply = try await complete(systemExtra: systemExtra, extraTurns: turns,
-                                               toolsEnabled: toolsEnabled)
+                                               toolsEnabled: toolsEnabled,
+                                               onLive: { liveText, liveThink in
+                        self.patch(at: position) { msg in
+                            if !liveText.isEmpty { msg.progress = liveText }
+                            if !liveThink.isEmpty { msg.thinking = thinkBase + liveThink }
+                        }
+                    })
                 } catch let error as APIError {
                     // Шлюз не принимает описание инструментов (бывает у
                     // самодельных прокси) — повторяем без него, JSON в тексте
@@ -650,6 +660,61 @@ final class AppStore: ObservableObject {
                         result: output.hasPrefix("ОШИБКА") ? firstLine : String(firstLine.prefix(48))
                     )
                     self.patch(at: position) { $0.steps.append(step) }
+                    results.append(.toolResult(id: call.id, content: Self.clip(output, 4_000)))
+                    continue
+                }
+
+                // ── веб-поиск DuckDuckGo: мгновенно, без ключа ──
+                if call.tool == "web_search" || call.tool == "web" || call.tool == "поиск_в_сети" {
+                    let query = call.args["query"] ?? call.args["q"] ?? ""
+                    agentActivity = "ищу в сети: " + String(query.prefix(30))
+                    let output = query.isEmpty ? "ОШИБКА: не указан query" : await WebTools.search(query)
+                    executed += 1
+                    let step = AgentStep(kind: .web, target: String(query.prefix(48)),
+                                         result: output.hasPrefix("ОШИБКА") ? "ошибка" : "нашёл")
+                    self.patch(at: position) { $0.steps.append(step) }
+                    results.append(.toolResult(id: call.id, content: Self.clip(output, 4_000)))
+                    continue
+                }
+
+                // ── чтение веб-страницы ──
+                if call.tool == "web_fetch" || call.tool == "fetch" {
+                    let url = call.args["url"] ?? ""
+                    agentActivity = "читаю страницу…"
+                    let output = url.isEmpty ? "ОШИБКА: не указан url" : await WebTools.fetch(url)
+                    executed += 1
+                    let step = AgentStep(kind: .fetch, target: String(url.prefix(48)),
+                                         result: output.hasPrefix("ОШИБКА") ? "ошибка" : "\(output.count) символов")
+                    self.patch(at: position) { $0.steps.append(step) }
+                    results.append(.toolResult(id: call.id, content: Self.clip(output, 5_000)))
+                    continue
+                }
+
+                // ── мини-ОС ──
+                if call.tool == "shell" || call.tool == "sh" {
+                    let command = call.args["command"] ?? call.args["cmd"] ?? ""
+                    agentActivity = "оболочка: " + String(command.prefix(30))
+                    let output = command.isEmpty ? "ОШИБКА: не указана command" : await runShell(command, workspace: workspace)
+                    executed += 1
+                    let firstLine = output.split(separator: "\n").first.map(String.init) ?? "готово"
+                    let step = AgentStep(kind: .shell, target: String(command.prefix(48)),
+                                         result: String(firstLine.prefix(48)))
+                    self.patch(at: position) { $0.steps.append(step) }
+                    results.append(.toolResult(id: call.id, content: Self.clip(output, 4_000)))
+                    continue
+                }
+
+                // ── JavaScript: мгновенно, без движка Python ──
+                if call.tool == "js" || call.tool == "javascript" {
+                    let code = call.args["code"] ?? ""
+                    agentActivity = "js: " + String(String(code.split(separator: "\n").first ?? "").prefix(30))
+                    let output = code.isEmpty ? "ОШИБКА: не указан code" : await python.runJS(code)
+                    executed += 1
+                    let firstLine = output.split(separator: "\n").first.map(String.init) ?? "готово"
+                    let step = AgentStep(kind: .js, target: String(String(code.split(separator: "\n").first ?? "js").prefix(48)),
+                                         result: output.hasPrefix("ОШИБКА") ? "ошибка" : String(firstLine.prefix(48)))
+                    self.patch(at: position) { $0.steps.append(step) }
+                    appendConsole(code: code, output: output, ok: !output.hasPrefix("ОШИБКА"))
                     results.append(.toolResult(id: call.id, content: Self.clip(output, 4_000)))
                     continue
                 }
@@ -918,7 +983,8 @@ final class AppStore: ObservableObject {
     /// вызовы. Стриминг тут только мешает — по кускам JSON не собрать.
     private func complete(systemExtra: String, extraTurns: [WireMessage],
                           toolsEnabled: Bool = true,
-                          model: String? = nil) async throws -> AgentReply {
+                          model: String? = nil,
+                          onLive: ((String, String) -> Void)? = nil) async throws -> AgentReply {
         if demoMode || !settings.isConfigured {
             let text = Demo.agentReply(hasProject: !(activeChat?.workspaceID.map {
                 WorkspaceService.fileCount($0) == 0
@@ -942,7 +1008,94 @@ final class AppStore: ObservableObject {
             max_tokens: settings.maxTokens
         )
         if toolsEnabled { payload.tools = allToolSpecs }
-        return try await sendCompletion(buildRequest(payload))
+        let request = try buildRequest(payload)
+        if let onLive {
+            // потоковый путь: текст печатается по мере генерации
+            var streamed = OpenAIRequest(model: payload.model, messages: payload.messages,
+                                         stream: true, temperature: payload.temperature,
+                                         max_tokens: payload.max_tokens)
+            streamed.tools = payload.tools
+            let streamRequest = try buildRequest(streamed)
+            do {
+                return try await sendCompletionStreaming(streamRequest, onLive: onLive)
+            } catch let error as APIError {
+                // шлюз не умеет стрим — честно падаем на обычный запрос
+                if case .status = error { return try await sendCompletion(request) }
+                throw error
+            }
+        }
+        return try await sendCompletion(request)
+    }
+
+    /// Потоковый ответ агента: собираем текст, think и фрагменты
+    /// tool_calls из SSE-дельт. Вызовы инструментов склеиваются из
+    /// кусочков аргументов и разбираются один раз в конце круга —
+    /// пользователю при этом всё видно сразу (onLive).
+    private func sendCompletionStreaming(_ request: URLRequest,
+                                         onLive: @escaping (String, String) -> Void) async throws -> AgentReply {
+        var request = request
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else { throw APIError.badResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw APIError.status(http.statusCode, await FailureBody.message(bytes))
+        }
+        var text = ""
+        var think = ""
+        var raw = ""
+        var sawSSE = false
+        var replyID: String?
+        // фрагменты вызовов по индексу: id, имя, кусочки аргументов
+        var frags: [Int: (id: String, name: String, args: String)] = [:]
+
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            raw += line + "\n"
+            guard line.hasPrefix("data:") else { continue }
+            sawSSE = true
+            let chunk = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            if chunk.isEmpty || chunk == "[DONE]" { continue }
+            guard let value = Self.jsonValue(chunk) as? [String: Any],
+                  let choices = value["choices"] as? [[String: Any]] else { continue }
+            if let rid = value["id"] as? String { replyID = rid }
+            for choice in choices {
+                let delta = (choice["delta"] as? [String: Any]) ?? (choice["message"] as? [String: Any]) ?? [:]
+                if let piece = delta["content"] as? String { text += piece }
+                if let piece = delta["reasoning_content"] as? String { think += piece }
+                if let piece = delta["reasoning"] as? String { think += piece }
+                if let calls = delta["tool_calls"] as? [[String: Any]] {
+                    for item in calls {
+                        let index = (item["index"] as? NSNumber)?.intValue ?? frags.count
+                        var frag = frags[index] ?? (id: UUID().uuidString, name: "", args: "")
+                        if let cid = item["id"] as? String { frag.id = cid }
+                        if let fn = item["function"] as? [String: Any] {
+                            if let name = fn["name"] as? String { frag.name += name }
+                            if let args = fn["arguments"] as? String { frag.args += args }
+                        }
+                        frags[index] = frag
+                    }
+                }
+            }
+            onLive(text, think)
+        }
+
+        if !sawSSE {
+            let whole = Self.readReply(Data(raw.utf8))
+            tokensOut += Self.approxTokens(whole.text + whole.think)
+            return whole
+        }
+        var calls: [AgentProtocol.Call] = []
+        for index in frags.keys.sorted() {
+            guard let frag = frags[index], !frag.name.isEmpty else { continue }
+            let item: [String: Any] = ["id": frag.id, "name": frag.name,
+                                       "arguments": frag.args.isEmpty ? "{}" : frag.args]
+            if var call = AgentProtocol.jsonCall(from: item) {
+                call.id = frag.id
+                calls.append(call)
+            }
+        }
+        tokensOut += Self.approxTokens(text + think)
+        return AgentReply(text: text, raw: raw, id: replyID, nativeCalls: calls, think: think)
     }
 
     private func sendCompletion(_ request: URLRequest) async throws -> AgentReply {
@@ -1093,12 +1246,17 @@ final class AppStore: ObservableObject {
         if !system.isEmpty {
             out.append(.text(role: "system", content: system))
         }
+        // Оптимизация контекста: API stateless, историю приходится слать
+        // каждый раз, но не всю и не целиком. Последние 40 сообщений,
+        // каждое не длиннее 8000 символов — старые гигантские ответы
+        // не должны съедать каждый запрос заново.
         let visible = includeAssistantPlaceholder ? messages : messages.dropLast()
-        for m in visible where !m.isError && (!m.isEmpty || !m.attachments.isEmpty) {
+        for m in visible.suffix(40) where !m.isError && (!m.isEmpty || !m.attachments.isEmpty) {
+            let text = m.text.count > 8_000 ? String(m.text.prefix(8_000)) + "\n… (обрезано для контекста)" : m.text
             if m.attachments.isEmpty {
-                out.append(.text(role: m.role.rawValue, content: m.text))
+                out.append(.text(role: m.role.rawValue, content: text))
             } else {
-                out.append(.rich(role: m.role.rawValue, text: m.text, attachments: m.attachments))
+                out.append(.rich(role: m.role.rawValue, text: text, attachments: m.attachments))
             }
         }
         return out
@@ -1123,6 +1281,13 @@ final class AppStore: ObservableObject {
         request.setValue("Bearer " + settings.apiKey.trimmingCharacters(in: .whitespaces),
                          forHTTPHeaderField: "Authorization")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        if settings.officialClientMode {
+            // простая эмуляция официального клиента (OpenAI SDK):
+            // те же заголовки, что шлёт официальный python/JS клиент
+            request.setValue("openai-python/1.55.0", forHTTPHeaderField: "User-Agent")
+            request.setValue("python", forHTTPHeaderField: "X-Stainless-Lang")
+            request.setValue("Python", forHTTPHeaderField: "X-Stainless-Package-Version")
+        }
         request.timeoutInterval = 180
         request.httpBody = try JSONEncoder().encode(payload)
         return request

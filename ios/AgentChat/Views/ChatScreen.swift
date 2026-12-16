@@ -443,9 +443,9 @@ struct HeroBlock: View {
         isAgent
             ? [
                 ("Сделать сайт", "Сделай одностраничный сайт-визитку про кофейню: index.html со стилями внутри."),
-                ("React-старт", "Создай минимальный React-проект на одном файле index.html с React через CDN: счётчик с кнопкой."),
+                ("Найти в сети", "Найди через web_search актуальную документацию по SwiftUI NavigationStack и коротко перескажи главное."),
                 ("Лендинг", "Сделай лендинг продукта: заголовок, три преимущества, кнопка. Один index.html."),
-                ("Поправить", "Покажи, что уже есть в проекте, и предложи, что улучшить."),
+                ("Посчитать", "Через python посчитай, сколько будет 17% годовых на 250000 за 3 года с ежемесячной капитализацией."),
               ]
             : Demo.suggestions
     }
@@ -627,7 +627,7 @@ struct Composer: View {
                     } label: {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(canSend ? .white : Theme.textMute)
+                            .foregroundStyle(canSend ? Color(hex: 0x131603) : Theme.textMute)
                             .frame(width: 38, height: 38)
                             .background(
                                 Circle().fill(canSend ? Theme.accent : Theme.panelHigh)
