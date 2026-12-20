@@ -89,6 +89,11 @@ struct Settings: Codable, Equatable {
     var maxTokens: Int = 8192
     /// GitHub: репозиторий по умолчанию вида owner/name (токен — в Keychain)
     var githubRepo: String = ""
+    /// Уровень рассуждения модели: пусто = «авто» (как решит провайдер).
+    /// Доступные значения подтягиваются от провайдера, а не вбиваются вручную.
+    var reasoningEffort: String = ""
+    /// Инструменты быстрого чата: ключи каталога QuickToolCatalog.
+    var quickTools: [String] = []
 
     var isConfigured: Bool {
         !apiKey.trimmingCharacters(in: .whitespaces).isEmpty && hasValidURL
@@ -133,6 +138,8 @@ struct Settings: Codable, Equatable {
         temperature = (try? c.decode(Double.self, forKey: .temperature)) ?? defaults.temperature
         maxTokens = (try? c.decode(Int.self, forKey: .maxTokens)) ?? defaults.maxTokens
         githubRepo = (try? c.decode(String.self, forKey: .githubRepo)) ?? ""
+        reasoningEffort = (try? c.decode(String.self, forKey: .reasoningEffort)) ?? ""
+        quickTools = (try? c.decode([String].self, forKey: .quickTools)) ?? []
     }
 }
 
