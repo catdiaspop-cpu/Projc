@@ -134,16 +134,7 @@ struct ThinkBlock: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Theme.panel.opacity(0.65))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Theme.strokeSoft, lineWidth: 1)
-                )
-        )
+        .padding(.vertical, 4)
     }
 
     private var title: String {

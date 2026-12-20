@@ -133,7 +133,7 @@ struct CodeBlock: View {
         }
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color(hex: 0x080B11))
+                .fill(Theme.panel)
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(Theme.stroke, lineWidth: 1)

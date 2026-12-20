@@ -417,7 +417,29 @@ final class AppStore: ObservableObject {
     /// Откуда взяли уровни (для подписи в настройках).
     @Published var reasoningSource: String = ""
     @Published var reasoningLoading = false
-    private var reasoningCache: [String: [String]] = [:]
+    /// Кэш уровней: переживает перезапуск (UserDefaults), ключ — адрес+модель.
+    private var reasoningCache: [String: [String]] {
+        get { (try? JSONDecoder().decode([String: [String]].self,
+              from: UserDefaults.standard.data(forKey: "agentchat.reasoning.cache.v1") ?? Data())) ?? [:] }
+        set { if let data = try? JSONEncoder().encode(newValue) {
+            UserDefaults.standard.set(data, forKey: "agentchat.reasoning.cache.v1") } }
+    }
+
+    /// Провайдер не всегда пишет про reasoning в метаданных, но сам факт
+    /// reasoning_content в ответе — это тоже сообщение от провайдера.
+    /// Учимся по факту и запоминаем: уровни появляются без ручных настроек.
+    func noteReasoningObserved(model: String) {
+        let key = settings.baseURL + "|" + model
+        if reasoningCache[key] == nil {
+            var cache = reasoningCache
+            cache[key] = ["low", "medium", "high"]
+            reasoningCache = cache
+        }
+        if settings.model == model, reasoningLevels.isEmpty {
+            reasoningLevels = ["low", "medium", "high"]
+            reasoningSource = "провайдер вернул reasoning в ответе этой модели"
+        }
+    }
 
     /// Подтянуть доступные уровни рассуждения именно этой модели:
     /// GET /models/{id}, а если шлюз так не умеет — запись в /models.
@@ -453,8 +475,13 @@ final class AppStore: ObservableObject {
             reasoningSource = "от провайдера · список моделей"
             return
         }
+        if let learned = reasoningCache[cacheKey] {
+            reasoningLevels = learned
+            reasoningSource = "выучено по ответам провайдера"
+            return
+        }
         reasoningLevels = []
-        reasoningSource = "провайдер не сообщает уровни для этой модели"
+        reasoningSource = "провайдер пока не сообщал: ни в метаданных, ни reasoning в ответах"
         // выбранный уровень недоступен — возвращаемся в «авто»
         if !settings.reasoningEffort.isEmpty {
             var next = settings; next.reasoningEffort = ""; settings = next
@@ -495,11 +522,25 @@ final class AppStore: ObservableObject {
                        let list = v as? [String], !list.isEmpty {
                         explicit = list.map { $0.lowercased() }
                     }
-                    if k == "supported_parameters", let list = v as? [String],
-                       list.contains(where: { $0.lowercased().contains("reasoning") }) {
+                    if k == "supported_parameters" || k == "features" || k == "capabilities",
+                       let list = v as? [String],
+                       list.contains(where: { let l = $0.lowercased(); return l.contains("reasoning") || l.contains("thinking") }) {
                         supportsReasoning = true
                     }
-                    if k.contains("reasoning"), v is [String: Any] { supportsReasoning = true }
+                    if let dict = v as? [String: Any], k == "capabilities" || k == "features" {
+                        for (subKey, subValue) in dict {
+                            let sk = subKey.lowercased()
+                            if (sk.contains("reasoning") || sk.contains("thinking")),
+                               (subValue as? Bool) == true || subValue is [String: Any] || subValue is String {
+                                supportsReasoning = true
+                            }
+                        }
+                    }
+                    if k.contains("reasoning") || k.contains("thinking") || k.contains("supports_reasoning") {
+                        if v is [String: Any] || (v as? Bool) == true || v is String {
+                            supportsReasoning = true
+                        }
+                    }
                     walk(v, depth: depth + 1)
                 }
             } else if let list = value as? [Any] {
@@ -604,6 +645,7 @@ final class AppStore: ObservableObject {
         var buffer = ""
         var collected = ""
         var sawSSE = false
+        var sawThink = false
         for try await line in bytes.lines {
             try Task.checkCancellation()
             buffer += line + "\n"
@@ -613,6 +655,7 @@ final class AppStore: ObservableObject {
             if chunkText.isEmpty || chunkText == "[DONE]" { continue }
             let parsed = Self.digReply(Self.jsonValue(chunkText) as Any)
             if !parsed.think.isEmpty {
+                sawThink = true
                 let think = parsed.think
                 self.patch(at: position) { msg in
                     msg.thinking += think
@@ -633,6 +676,7 @@ final class AppStore: ObservableObject {
             }
         }
 
+        if sawThink { noteReasoningObserved(model: settings.model) }
         lastThinkSeconds = max(1, Int(Date().timeIntervalSince(started).rounded()))
         self.patch(at: position) { $0.thinkSeconds = lastThinkSeconds }
 
@@ -1349,14 +1393,22 @@ final class AppStore: ObservableObject {
             streamed.reasoning_effort = payload.reasoning_effort
             let streamRequest = try buildRequest(streamed)
             do {
-                return try await sendCompletionStreaming(streamRequest, onLive: onLive)
+                let reply = try await sendCompletionStreaming(streamRequest, onLive: onLive)
+                if !reply.think.isEmpty { noteReasoningObserved(model: payload.model) }
+                return reply
             } catch let error as APIError {
                 // шлюз не умеет стрим — честно падаем на обычный запрос
-                if case .status = error { return try await sendCompletion(request) }
+                if case .status = error {
+                    let reply = try await sendCompletion(request)
+                    if !reply.think.isEmpty { noteReasoningObserved(model: payload.model) }
+                    return reply
+                }
                 throw error
             }
         }
-        return try await sendCompletion(request)
+        let reply = try await sendCompletion(request)
+        if !reply.think.isEmpty { noteReasoningObserved(model: payload.model) }
+        return reply
     }
 
     /// Потоковый ответ агента: собираем текст, think и фрагменты
