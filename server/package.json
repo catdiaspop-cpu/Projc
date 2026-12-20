@@ -1,0 +1,12 @@
+{
+  "name": "agy-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Мост: OpenAI-совместимый чат → настоящий Antigravity CLI (agy)",
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node --watch server.mjs"
+  },
+  "engines": { "node": ">=20" }
+}

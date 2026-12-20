@@ -1,0 +1,114 @@
+name: Build iOS app
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Версия Xcode
+        run: xcodebuild -version
+
+      - name: Установить XcodeGen
+        run: brew install xcodegen
+
+      - name: Сгенерировать проект
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Ещё раз проверить исходники
+        working-directory: ios
+        run: |
+          echo "файлов Swift: $(find AgentChat -name '*.swift' | wc -l | tr -d ' ')"
+          ls AgentChat/Core AgentChat/Views | head -40
+
+      - name: Собрать неподписанное приложение
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project AgentChat.xcodeproj \
+            -scheme AgentChat \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build > build.log 2>&1 || { tail -80 build.log; exit 1; }
+          echo "── предупреждения ──"
+          grep -E "warning:" build.log | sort -u | head -30 || echo "нет"
+          echo "── итог ──"
+          tail -3 build.log
+
+      - name: Собрать IPA
+        working-directory: ios
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          echo "app: $APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          # символические ссылки внутри бандла ломают установку на устройстве
+          LINKS=$(find Payload -type l | wc -l | tr -d ' ')
+          echo "симлинков в бандле: $LINKS"
+          zip -qry AgentChat.ipa Payload
+          ls -lh AgentChat.ipa
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
+
+      # Прямая ссылка на .ipa: артефакт GitHub отдаёт zip-ом,
+      # а на iPhone его распаковать нечем. Release-ассет качается как есть.
+      - name: Опубликовать .ipa в releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: ios
+        run: |
+          gh release view ios-latest >/dev/null 2>&1 \
+            || gh release create ios-latest \
+                 --title "Свежая сборка IPA" \
+                 --notes "Неподписанный .ipa из последней сборки. Скачать на iPhone, открыть в утилите сайдлоада, подписать своим сертификатом."
+          gh release upload ios-latest AgentChat.ipa --clobber
+          echo "https://github.com/${{ github.repository }}/releases/download/ios-latest/AgentChat.ipa"
+
+      # отчёт об ошибке уходит в issue: логи прогонов не всегда доступны снаружи
+      - name: Отчёт об ошибке
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: ios
+        run: |
+          {
+            echo "Прогон: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "sha: $GITHUB_SHA"
+            if [ -f build.log ]; then
+              echo '```'
+              grep -E "error:" build.log | sort -u | head -40 || true
+              echo '```'
+              tail -60 build.log || true
+            else
+              echo 'Сборка не начиналась: нет build.log.'
+              echo 'Обычно это значит, что macOS-раннер не выдался и прогон отменили.'
+              echo 'Действие: запустить workflow заново (Actions → Build iOS app → Re-run).'
+            fi
+          } > /tmp/report.md
+          gh issue create --title "CI: ошибка сборки iOS" --body-file /tmp/report.md || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AgentChat-ipa
+          path: ios/AgentChat.ipa
+          retention-days: 30

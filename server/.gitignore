@@ -1,0 +1,9 @@
+node_modules/
+.env
+.bin/
+bridge.log
+tunnel.log
+link.txt
+bridge-url.txt
+bridge-base.txt
+autostart.log
