@@ -1906,9 +1906,11 @@ struct OpenAIRequest: Encodable {
     /// Описание инструментов в формате OpenAI.
     var tools: [ToolSpec]? = nil
     var tool_choice: String? = nil
+    /// Уровень рассуждения, если провайдер его поддерживает для модели.
+    var reasoning_effort: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case model, messages, stream, temperature, max_tokens, tools, tool_choice
+        case model, messages, stream, temperature, max_tokens, tools, tool_choice, reasoning_effort
     }
 }
 
