@@ -239,6 +239,7 @@ private func shortDate(_ date: Date) -> String {
 }
 
 struct ChatRow: View {
+    @EnvironmentObject private var store: AppStore
     let chat: Chat
     let isActive: Bool
     let onSelect: () -> Void
@@ -253,7 +254,7 @@ struct ChatRow: View {
                     .frame(width: 16)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(chat.displayTitle)
-                        .font(.system(size: 14.5, weight: isActive ? .semibold : .regular))
+                        .font(.system(size: 14, weight: isActive ? .semibold : .regular))
                         .foregroundStyle(isActive ? Theme.text : Theme.textDim)
                         .lineLimit(1)
                     if !chat.messages.isEmpty {
@@ -264,9 +265,17 @@ struct ChatRow: View {
                     }
                 }
                 Spacer(minLength: 0)
+                if store.isGenerating(chat.id) {
+                    HStack(spacing: 4) {
+                        Circle().fill(Theme.accent).frame(width: 6, height: 6)
+                        Text("идёт ответ")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(Theme.accent)
+                    }
+                }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 9)
+            .padding(.vertical, 8)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(isActive ? Theme.panel : .clear)

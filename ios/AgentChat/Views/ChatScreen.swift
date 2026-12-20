@@ -96,7 +96,7 @@ struct ChatScreen: View {
                     GeometryReader { geo in
                         Color.clear.preference(
                             key: BottomOffsetKey.self,
-                            value: geo.frame(in: .named("feed")).maxY
+                            value: geo.frame(in: .global).maxY
                         )
                     }
                     .frame(height: 1)
@@ -108,9 +108,10 @@ struct ChatScreen: View {
             .coordinateSpace(name: "feed")
             .scrollDismissesKeyboard(.interactively)
             .onPreferenceChange(BottomOffsetKey.self) { bottom in
-                // «внизу» = якорь виден в кадре. Отлистал вверх — лента
-                // больше не тянется за текстом, читаешь спокойно.
-                let near = bottom < UIScreen.main.bounds.height - 60
+                // Якорь в глобальных координатах: «внизу» — когда он реально
+                // виден над композером. Раньше считали в координатах контента,
+                // флаг залипал, и лента насильно тащила вниз при генерации.
+                let near = bottom < UIScreen.main.bounds.height - 90
                 if near != atBottom { atBottom = near }
             }
             .simultaneousGesture(
@@ -127,16 +128,18 @@ struct ChatScreen: View {
                 }
             }
             .onChange(of: store.messages.last?.text) { _, _ in
+                // без анимации: анимированный скролл во время генерации
+                // «перетягивал канат» с пальцем пользователя
                 guard atBottom else { return }
-                withAnimation(.easeOut(duration: 0.16)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                proxy.scrollTo("bottom", anchor: .bottom)
             }
             .onChange(of: store.messages.last?.steps.count ?? 0) { _, _ in
                 guard atBottom else { return }
-                withAnimation(.easeOut(duration: 0.16)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                proxy.scrollTo("bottom", anchor: .bottom)
             }
             .overlay(alignment: .bottom) {
                 // только круглая стрелка, без подписи — ровно по центру
-                if !atBottom && store.isStreaming {
+                if !atBottom && !store.messages.isEmpty {
                     Button {
                         Haptics.tap()
                         atBottom = true
@@ -337,7 +340,7 @@ struct TopBar: View {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Theme.textDim)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 34, height: 34)
                     .background(Circle().fill(Theme.panel))
             }
             .buttonStyle(.plain)
@@ -348,7 +351,7 @@ struct TopBar: View {
                     ZStack {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .fill(Theme.accentGradient)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 30, height: 30)
                         Image(systemName: "bolt.fill")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(Color(hex: 0x131603))
@@ -382,7 +385,7 @@ struct TopBar: View {
                     Image(systemName: Icons.folder)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Theme.accent)
-                        .frame(width: 40, height: 40)
+                        .frame(width: 34, height: 34)
                         .background(Circle().fill(Theme.panel))
                 }
                 .buttonStyle(.plain)
@@ -391,9 +394,9 @@ struct TopBar: View {
             // Пульт: системы и подключения
             Button(action: onHub) {
                 Image(systemName: "bolt.fill")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Theme.accent)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 34, height: 34)
                     .background(Circle().fill(Theme.panel))
             }
             .buttonStyle(.plain)
@@ -405,7 +408,7 @@ struct TopBar: View {
                 Image(systemName: Icons.newChat)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(Theme.textDim)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 34, height: 34)
                     .background(Circle().fill(Theme.panel))
             }
             .buttonStyle(.plain)
@@ -442,10 +445,10 @@ struct ModeSwitch: View {
             }
         } label: {
             Text(title)
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(active ? Color(hex: 0x131603) : Theme.textDim)
-                .padding(.horizontal, 20)
-                .frame(height: 32)
+                .padding(.horizontal, 16)
+                .frame(height: 28)
                 .background(
                     Capsule().fill(active ? Theme.accent : .clear)
                 )
@@ -489,7 +492,7 @@ struct HeroBlock: View {
             }
 
             Text(headline)
-                .font(.system(size: 30, weight: .regular))
+                .font(.system(size: 26, weight: .regular))
                 .foregroundStyle(Theme.text)
                 .multilineTextAlignment(.center)
                 .padding(.top, 14)
@@ -533,7 +536,7 @@ struct HeroBlock: View {
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 12)
-                        .frame(height: 46)
+                        .frame(height: 42)
                         .background(
                             RoundedRectangle(cornerRadius: 15, style: .continuous)
                                 .fill(Theme.panel)
@@ -703,9 +706,9 @@ struct Composer: View {
                         onSend(draft)
                     } label: {
                         Image(systemName: "arrow.up")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(canSend ? Color(hex: 0x131603) : Theme.textMute)
-                            .frame(width: 38, height: 38)
+                            .frame(width: 34, height: 34)
                             .background(
                                 Circle().fill(canSend ? Theme.accent : Theme.panelHigh)
                             )
