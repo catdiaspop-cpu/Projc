@@ -274,10 +274,44 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// Каталог инструментов быстрого чата: ключ → имена для шлюза.
+    static let quickToolCatalog: [(key: String, title: String, icon: String, tools: [String])] = [
+        ("web_search", "Веб-поиск", "globe", ["web_search"]),
+        ("web_fetch", "Чтение страниц", "doc.text.magnifyingglass", ["web_fetch"]),
+        ("python", "Python", "terminal.fill", ["python"]),
+        ("js", "JavaScript", "chevron.left.forwardslash.chevron.right", ["js"]),
+        ("shell", "Оболочка и файлы", "terminal", ["shell", "list", "read", "write", "replace", "append", "create", "delete", "move", "search", "stats"]),
+        ("github", "GitHub", "arrow.triangle.branch",
+         ["gh_me", "gh_repos", "gh_repo", "gh_list", "gh_read", "gh_write", "gh_delete", "gh_branches",
+          "gh_commits", "gh_workflows", "gh_runs", "gh_run", "gh_rerun", "gh_rerun_failed", "gh_failures",
+          "gh_issues", "gh_issue", "gh_prs"]),
+        ("delegate", "Суб-агенты", "person.2.fill", ["delegate"]),
+    ]
+
+    /// Имена инструментов, разрешённых быстрому чату (nil — режим агента, всё можно).
+    var quickAllowedTools: Set<String>? {
+        guard !settings.quickTools.isEmpty else { return nil }
+        var out = Set<String>()
+        for entry in Self.quickToolCatalog where settings.quickTools.contains(entry.key) {
+            out.formUnion(entry.tools)
+        }
+        return out
+    }
+
     private func run(replyAt position: (UUID, UUID), prompt: String) async throws {
         let chat = chats.first { $0.id == position.0 }
         if chat?.isAgent == true {
             try await runAgent(replyAt: position, prompt: prompt)
+        } else if let allowed = quickAllowedTools {
+            // быстрый чат с выбранными инструментами: тот же цикл,
+            // но только разрешённые инструменты и свой воркспейс
+            if let ci = chats.firstIndex(where: { $0.id == position.0 }), chats[ci].workspaceID == nil {
+                let name = "quick-\(Int(Date().timeIntervalSince1970))-\(Int.random(in: 100...999))"
+                chats[ci].workspaceID = name
+                WorkspaceService.ensure(name)
+                persistChats()
+            }
+            try await runAgent(replyAt: position, prompt: prompt, allowedTools: allowed)
         } else {
             try await streamReply(replyAt: position)
         }
@@ -377,6 +411,115 @@ final class AppStore: ObservableObject {
         }
     }
 
+    // ── Уровни рассуждения: спрашиваем у провайдера ─────────
+    /// Что провайдер сообщил про рассуждение выбранной модели.
+    @Published var reasoningLevels: [String] = []
+    /// Откуда взяли уровни (для подписи в настройках).
+    @Published var reasoningSource: String = ""
+    @Published var reasoningLoading = false
+    private var reasoningCache: [String: [String]] = [:]
+
+    /// Подтянуть доступные уровни рассуждения именно этой модели:
+    /// GET /models/{id}, а если шлюз так не умеет — запись в /models.
+    /// Уровни не выдумываем: что провайдер отдал, то и показываем.
+    func refreshReasoningLevels() async {
+        let model = settings.model.trimmingCharacters(in: .whitespaces)
+        guard !model.isEmpty, settings.isConfigured else {
+            reasoningLevels = []; reasoningSource = ""; return
+        }
+        let cacheKey = settings.baseURL + "|" + model
+        if let cached = reasoningCache[cacheKey] {
+            reasoningLevels = cached
+            reasoningSource = "от провайдера (кэш)"
+            return
+        }
+        reasoningLoading = true
+        defer { reasoningLoading = false }
+
+        let base = settings.baseURL.trimmedTrailingSlashes
+        // 1) карточка модели
+        if let json = await fetchJSON(base + "/models/" + model),
+           let levels = Self.extractReasoningLevels(json, model: model) {
+            reasoningCache[cacheKey] = levels
+            reasoningLevels = levels
+            reasoningSource = "от провайдера · /models/\(model)"
+            return
+        }
+        // 2) запись в общем списке моделей
+        if let json = await fetchJSON(base + "/models"),
+           let levels = Self.extractReasoningLevels(json, model: model) {
+            reasoningCache[cacheKey] = levels
+            reasoningLevels = levels
+            reasoningSource = "от провайдера · список моделей"
+            return
+        }
+        reasoningLevels = []
+        reasoningSource = "провайдер не сообщает уровни для этой модели"
+        // выбранный уровень недоступен — возвращаемся в «авто»
+        if !settings.reasoningEffort.isEmpty {
+            var next = settings; next.reasoningEffort = ""; settings = next
+        }
+    }
+
+    private func fetchJSON(_ urlString: String) async -> Any? {
+        guard let url = URL(string: urlString) else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        request.setValue("Bearer " + settings.apiKey.trimmingCharacters(in: .whitespaces),
+                         forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+    }
+
+    /// Достаём уровни из любого ответа провайдера: явный список
+    /// (reasoning_efforts / efforts / levels) или флаг supported_parameters.
+    static func extractReasoningLevels(_ json: Any, model: String) -> [String]? {
+        // находим словарь самой модели, если это список
+        var root: Any = json
+        if let dict = json as? [String: Any], let data = dict["data"] as? [[String: Any]] {
+            if let entry = data.first(where: { ($0["id"] as? String) == model }) {
+                root = entry
+            } else {
+                return nil
+            }
+        }
+        var explicit: [String]?
+        var supportsReasoning = false
+        func walk(_ value: Any, depth: Int) {
+            guard depth < 6 else { return }
+            if let dict = value as? [String: Any] {
+                for (key, v) in dict {
+                    let k = key.lowercased()
+                    if ["reasoning_efforts", "reasoning_levels", "efforts", "effort_levels"].contains(k),
+                       let list = v as? [String], !list.isEmpty {
+                        explicit = list.map { $0.lowercased() }
+                    }
+                    if k == "supported_parameters", let list = v as? [String],
+                       list.contains(where: { $0.lowercased().contains("reasoning") }) {
+                        supportsReasoning = true
+                    }
+                    if k.contains("reasoning"), v is [String: Any] { supportsReasoning = true }
+                    walk(v, depth: depth + 1)
+                }
+            } else if let list = value as? [Any] {
+                for item in list { walk(item, depth: depth + 1) }
+            }
+        }
+        walk(root, depth: 0)
+        if let explicit { return explicit }
+        // провайдер подтвердил поддержку, но список не отдал —
+        // стандартная тройка протокола OpenAI
+        if supportsReasoning { return ["low", "medium", "high"] }
+        return nil
+    }
+
+    /// Текущий reasoning_effort для запроса (nil — не отправляем поле).
+    var activeReasoningEffort: String? {
+        let value = settings.reasoningEffort.trimmingCharacters(in: .whitespaces)
+        return value.isEmpty ? nil : value
+    }
+
     // ── Список моделей ───────────────────────────────────────
     func refreshModels(base: String? = nil, key: String? = nil, force: Bool = false) async {
         guard !modelsRefreshing else { return }
@@ -436,12 +579,13 @@ final class AppStore: ObservableObject {
             return
         }
 
-        let payload = OpenAIRequest(
+        var payload = OpenAIRequest(
             model: settings.model,
             messages: requestMessages(systemExtra: nil, chatID: position.0),
             stream: true,
             temperature: settings.temperature
         )
+        payload.reasoning_effort = activeReasoningEffort
         let request = try buildRequest(payload)
         tokensIn += Self.approxTokens(payload.messages.map { message in
             if case .plain(let t) = message.content { return t }
@@ -509,7 +653,8 @@ final class AppStore: ObservableObject {
     /// Текст больше не угадываем: раньше из фразы «сейчас запишу файл»
     /// рождались ложные действия, а настоящий вызов терялся.
     private func runAgent(replyAt position: (UUID, UUID), prompt: String,
-                          toolsEnabled initialTools: Bool = true) async throws {
+                          toolsEnabled initialTools: Bool = true,
+                          allowedTools: Set<String>? = nil) async throws {
         guard let chat = chats.first(where: { $0.id == position.0 }),
               let workspace = chat.workspaceID else { throw APIError.badResponse }
         let projectTitle = chat.displayTitle
@@ -549,6 +694,7 @@ final class AppStore: ObservableObject {
                     reply = try await complete(systemExtra: systemExtra, extraTurns: turns,
                                                toolsEnabled: toolsEnabled,
                                                chatID: position.0,
+                                               toolFilter: allowedTools,
                                                onLive: { liveText, liveThink in
                         self.patch(at: position) { msg in
                             if !liveText.isEmpty { msg.progress = liveText }
@@ -563,7 +709,8 @@ final class AppStore: ObservableObject {
                           Self.looksLikeToolsRejection(detail) else { throw error }
                     toolsEnabled = false
                     reply = try await complete(systemExtra: systemExtra, extraTurns: [],
-                                               toolsEnabled: false, chatID: position.0)
+                                               toolsEnabled: false, chatID: position.0,
+                                               toolFilter: allowedTools)
                 }
             } catch let error as APIError {
                 if case .badResponse = error {
@@ -613,13 +760,21 @@ final class AppStore: ObservableObject {
 
             var results: [WireMessage] = []
             for call in calls {
+                // быстрый чат: инструмент не выбран — честно отказываем модели
+                if let allowed = allowedTools, !allowed.contains(call.tool) {
+                    let step = AgentStep(kind: .error, target: call.tool,
+                                         result: "выключен в быстром чате")
+                    self.patch(at: position) { $0.steps.append(step) }
+                    results.append(.toolResult(id: call.id, content: "ОШИБКА: инструмент \(call.tool) не включён для быстрого чата. Доступны: \(allowed.sorted().joined(separator: ", "))."))
+                    continue
+                }
                 try Task.checkCancellation()
 
                 // ── суб-агент ── отдельный запрос своей моделью
                 if call.tool == "delegate" || call.tool == "субагент" || call.tool == "subagent" {
                     let task = call.args["task"] ?? call.args["prompt"] ?? ""
                     agentActivity = "суб-агент: " + String(task.prefix(30))
-                    let brief = try await runSubagent(task: task, path: call.args["path"], workspace: workspace)
+                    let brief = try await runSubagent(task: task, path: call.args["path"], workspace: workspace, toolFilter: allowedTools)
                     executed += 1
                     let step = AgentStep(
                         kind: .delegate,
@@ -824,7 +979,8 @@ final class AppStore: ObservableObject {
     /// Отдельный исполнитель со своей моделью и своим коротким кругом:
     /// читает нужные файлы, решает подзадачу и возвращает выжимку.
     /// Основной агент не тратит контекст на весь файл целиком.
-    private func runSubagent(task: String, path: String?, workspace: String) async throws -> String {
+    private func runSubagent(task: String, path: String?, workspace: String,
+                             toolFilter: Set<String>? = nil) async throws -> String {
         let model = settings.subagentModel.isEmpty ? settings.model : settings.subagentModel
 
         var system = """
@@ -847,7 +1003,8 @@ final class AppStore: ObservableObject {
                 extraTurns: turns,
                 toolsEnabled: true,
                 model: model,
-                chatID: activeChatID
+                chatID: activeChatID,
+                toolFilter: toolFilter
             )
 
             let parsed = AgentProtocol.parse(reply.text, workspace: workspace)
@@ -1154,6 +1311,7 @@ final class AppStore: ObservableObject {
                           toolsEnabled: Bool = true,
                           model: String? = nil,
                           chatID: UUID? = nil,
+                          toolFilter: Set<String>? = nil,
                           onLive: ((String, String) -> Void)? = nil) async throws -> AgentReply {
         if demoMode || !settings.isConfigured {
             let text = Demo.agentReply(hasProject: !(activeChat?.workspaceID.map {
@@ -1177,7 +1335,10 @@ final class AppStore: ObservableObject {
             temperature: settings.temperature,
             max_tokens: settings.maxTokens
         )
-        if toolsEnabled { payload.tools = allToolSpecs }
+        payload.reasoning_effort = activeReasoningEffort
+        if toolsEnabled {
+            payload.tools = toolFilter.map { filter in allToolSpecs.filter { filter.contains($0.function.name) } } ?? allToolSpecs
+        }
         let request = try buildRequest(payload)
         if let onLive {
             // потоковый путь: текст печатается по мере генерации
@@ -1185,6 +1346,7 @@ final class AppStore: ObservableObject {
                                          stream: true, temperature: payload.temperature,
                                          max_tokens: payload.max_tokens)
             streamed.tools = payload.tools
+            streamed.reasoning_effort = payload.reasoning_effort
             let streamRequest = try buildRequest(streamed)
             do {
                 return try await sendCompletionStreaming(streamRequest, onLive: onLive)

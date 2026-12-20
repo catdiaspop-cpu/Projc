@@ -151,6 +151,7 @@ struct SettingsScreen: View {
                 baseURL = store.settings.baseURL
                 apiKey = store.settings.apiKey
                 model = store.settings.model
+                Task { await store.refreshReasoningLevels() }
                 systemPrompt = store.settings.systemPrompt
             }
             .confirmationDialog("Стереть все чаты?", isPresented: $confirmWipe, titleVisibility: .visible) {
@@ -316,6 +317,11 @@ struct SettingsScreen: View {
                             ForEach(filteredModels.prefix(40), id: \.self) { id in
                                 Button {
                                     model = id
+                                    var nextModel = store.settings
+                                    nextModel.model = id
+                                    nextModel.reasoningEffort = ""
+                                    store.settings = nextModel
+                                    Task { await store.refreshReasoningLevels() }
                                     withAnimation(.easeOut(duration: 0.18)) { showModels = false }
                                 } label: {
                                     HStack {
@@ -481,6 +487,48 @@ struct SettingsScreen: View {
                 }
             }
 
+            field("Уровень рассуждения", hint: store.reasoningSource.isEmpty ? "подтягивается от провайдера по модели" : store.reasoningSource) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if store.reasoningLoading {
+                        HStack(spacing: 7) {
+                            ProgressView().controlSize(.small)
+                            Text("спрашиваю провайдера…")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.textMute)
+                        }
+                    } else if store.reasoningLevels.isEmpty {
+                        Text("Провайдер не сообщает уровни для этой модели — поле reasoning_effort не отправляется.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.textMute)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        HStack(spacing: 6) {
+                            reasoningChip("авто", value: "")
+                            ForEach(store.reasoningLevels, id: \.self) { level in
+                                reasoningChip(level, value: level)
+                            }
+                        }
+                    }
+                    Button {
+                        Haptics.tap()
+                        Task { await store.refreshReasoningLevels() }
+                    } label: {
+                        Label("Обновить от провайдера", systemImage: "arrow.clockwise")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            field("Инструменты быстрого чата", hint: "в обычном чате модель сможет вызывать выбранное; без выбора — просто текст") {
+                VStack(spacing: 4) {
+                    ForEach(AppStore.quickToolCatalog, id: \.key) { entry in
+                        quickToolRow(entry)
+                    }
+                }
+            }
+
             field("Max output", hint: "предел ответа в токенах") {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -577,6 +625,54 @@ struct SettingsScreen: View {
         model = store.settings.model
         showModels = false
         modelQuery = ""
+    }
+
+    private func reasoningChip(_ title: String, value: String) -> some View {
+        let active = store.settings.reasoningEffort == value
+        return Button {
+            Haptics.tap()
+            var next = store.settings
+            next.reasoningEffort = value
+            store.settings = next
+            store.flushSettings()
+        } label: {
+            Text(title)
+                .font(.system(size: 12, weight: active ? .semibold : .regular, design: .monospaced))
+                .foregroundStyle(active ? Color(hex: 0x131603) : Theme.textDim)
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(Capsule().fill(active ? Theme.accent : Theme.bgSoft))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func quickToolRow(_ entry: (key: String, title: String, icon: String, tools: [String])) -> some View {
+        let active = store.settings.quickTools.contains(entry.key)
+        return Button {
+            Haptics.tap()
+            var next = store.settings
+            if active { next.quickTools.removeAll { $0 == entry.key } }
+            else { next.quickTools.append(entry.key) }
+            store.settings = next
+            store.flushSettings()
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: entry.icon)
+                    .font(.system(size: 12))
+                    .foregroundStyle(active ? Theme.accent : Theme.textMute)
+                    .frame(width: 18)
+                Text(entry.title)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.text)
+                Spacer()
+                Image(systemName: active ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 14))
+                    .foregroundStyle(active ? Theme.accent : Theme.textMute)
+            }
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var temperatureHint: String {
