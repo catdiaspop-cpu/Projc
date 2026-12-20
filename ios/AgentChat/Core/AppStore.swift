@@ -17,7 +17,19 @@ final class AppStore: ObservableObject {
     @Published var settings: Settings { didSet { persistSettings() } }
     @Published var chats: [Chat] = []
     @Published var activeChatID: UUID?
-    @Published var isStreaming = false
+    /// Чаты, в которых прямо сейчас идёт генерация. Генерация больше
+    /// не одна на приложение: можно отправить запрос, уйти в другой
+    /// чат и отправить там свой — задачи живут по id чата.
+    @Published var generatingChatIDs: Set<UUID> = []
+    private var generationTasks: [UUID: Task<Void, Never>] = [:]
+
+    /// Идёт ли генерация в ОТКРЫТОМ чате (для UI).
+    var isStreaming: Bool {
+        guard let id = activeChatID else { return false }
+        return generatingChatIDs.contains(id)
+    }
+
+    func isGenerating(_ chatID: UUID) -> Bool { generatingChatIDs.contains(chatID) }
     @Published var errorText: String?
     @Published var demoMode = false
     @Published var models: [String] = KnownModels.fallback
@@ -54,7 +66,6 @@ final class AppStore: ObservableObject {
     var lastThinkSeconds = 0
 
     // ── Служебное ────────────────────────────────────────────
-    private var streamTask: Task<Void, Never>?
     private(set) var lastFailedPrompt: String?
     private var persistTask: Task<Void, Never>?
     private var lastPersisted: Settings?
@@ -136,6 +147,9 @@ final class AppStore: ObservableObject {
     func select(_ id: UUID) { activeChatID = id; persistChats() }
 
     func delete(_ id: UUID) {
+        generationTasks[id]?.cancel()
+        generationTasks[id] = nil
+        generatingChatIDs.remove(id)
         if let chat = chats.first(where: { $0.id == id }) {
             for m in chat.messages { m.attachments.forEach(AttachmentStore.delete) }
             if let workspace = chat.workspaceID { WorkspaceService.deleteWorkspace(workspace) }
@@ -189,6 +203,7 @@ final class AppStore: ObservableObject {
     // ── Отправка ─────────────────────────────────────────────
     func send(_ text: String, attachments: [Attachment] = [], isRetry: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // блокировка только внутри этого чата: в другом можно отправлять
         guard !trimmed.isEmpty || !attachments.isEmpty, !isStreaming else { return }
         guard settings.isConfigured || demoMode else {
             errorText = "Сначала впиши ключ в настройках"
@@ -207,21 +222,28 @@ final class AppStore: ObservableObject {
             let base = trimmed.isEmpty ? (attachments.first?.name ?? "Вложение") : trimmed
             chats[index].title = String(base.prefix(40)).replacingOccurrences(of: "\n", with: " ")
         }
-        chats[index].messages.append(ChatMessage(role: .assistant, text: "", model: settings.model))
+        let reply = ChatMessage(role: .assistant, text: "", model: settings.model)
+        chats[index].messages.append(reply)
         chats[index].lastActivity = Date()
-        let replyIndex = chats[index].messages.count - 1
+        let chatID = chats[index].id
+        let position = (chatID, reply.id)
         persistChats()
 
-        // 2. и только потом сеть
+        // 2. и только потом сеть. Задача привязана к чату, а не к экрану:
+        // можно уйти в другой чат — эта генерация дойдёт в фоне.
         Haptics.send()
-        isStreaming = true
+        generatingChatIDs.insert(chatID)
         streamingSeconds = 0
         errorText = nil
         lastFailedPrompt = nil
         agentActivity = nil
 
-        streamTask = Task { [weak self] in
+        generationTasks[chatID] = Task { [weak self] in
             guard let self else { return }
+            defer {
+                self.generatingChatIDs.remove(chatID)
+                self.generationTasks[chatID] = nil
+            }
             let ticker = Task { @MainActor in
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -231,28 +253,30 @@ final class AppStore: ObservableObject {
             }
             defer { ticker.cancel() }
             do {
-                try await self.run(replyAt: (index, replyIndex), prompt: trimmed)
+                try await self.run(replyAt: position, prompt: trimmed)
             } catch is CancellationError {
-                self.appendSuffix("\n\n_остановлено_", at: (index, replyIndex))
+                self.appendSuffix("\n\n_остановлено_", at: position)
             } catch {
                 let message = Self.explain(error)
-                self.patch(at: (index, replyIndex)) { msg in
+                self.patch(at: position) { msg in
                     msg.text = message
                     msg.isError = true
                 }
-                self.errorText = Self.shortReason(error)
-                self.lastFailedPrompt = trimmed
+                if self.activeChatID == chatID {
+                    self.errorText = Self.shortReason(error)
+                    self.lastFailedPrompt = trimmed
+                }
                 Haptics.error()
             }
             if self.lastFailedPrompt == nil && !Task.isCancelled { Haptics.success() }
-            self.isStreaming = false
-            self.agentActivity = nil
+            if self.activeChatID == chatID { self.agentActivity = nil }
             self.persistChats()
         }
     }
 
-    private func run(replyAt position: (Int, Int), prompt: String) async throws {
-        if activeChat?.isAgent == true {
+    private func run(replyAt position: (UUID, UUID), prompt: String) async throws {
+        let chat = chats.first { $0.id == position.0 }
+        if chat?.isAgent == true {
             try await runAgent(replyAt: position, prompt: prompt)
         } else {
             try await streamReply(replyAt: position)
@@ -260,9 +284,8 @@ final class AppStore: ObservableObject {
     }
 
     func stop() {
-        streamTask?.cancel()
-        streamTask = nil
-        isStreaming = false
+        guard let id = activeChatID else { return }
+        generationTasks[id]?.cancel()
         agentActivity = nil
         Haptics.tap()
     }
@@ -399,7 +422,7 @@ final class AppStore: ObservableObject {
     }
 
     // ── Обычный чат ──────────────────────────────────────────
-    private func streamReply(replyAt position: (Int, Int)) async throws {
+    private func streamReply(replyAt position: (UUID, UUID)) async throws {
         if demoMode || !settings.isConfigured {
             self.patch(at: position) { $0.isDemo = true }
             let sample = Demo.text()
@@ -415,7 +438,7 @@ final class AppStore: ObservableObject {
 
         let payload = OpenAIRequest(
             model: settings.model,
-            messages: requestMessages(systemExtra: nil),
+            messages: requestMessages(systemExtra: nil, chatID: position.0),
             stream: true,
             temperature: settings.temperature
         )
@@ -485,15 +508,17 @@ final class AppStore: ObservableObject {
     /// Формат вызова один — JSON (`tool_calls` шлюза или JSON-объект в ответе).
     /// Текст больше не угадываем: раньше из фразы «сейчас запишу файл»
     /// рождались ложные действия, а настоящий вызов терялся.
-    private func runAgent(replyAt position: (Int, Int), prompt: String,
+    private func runAgent(replyAt position: (UUID, UUID), prompt: String,
                           toolsEnabled initialTools: Bool = true) async throws {
-        guard let workspace = activeChat?.workspaceID else { throw APIError.badResponse }
+        guard let chat = chats.first(where: { $0.id == position.0 }),
+              let workspace = chat.workspaceID else { throw APIError.badResponse }
+        let projectTitle = chat.displayTitle
         WorkspaceService.ensure(workspace)
         loadManifestTools(workspace: workspace)
         let runner = AgentRunner(workspaceID: workspace)
 
         var systemExtra = AgentProtocol.systemPrompt(
-            project: activeChat?.displayTitle ?? "проект",
+            project: projectTitle,
             outline: WorkspaceService.outline(workspace),
             canRun: false
         )
@@ -520,9 +545,10 @@ final class AppStore: ObservableObject {
                     // стрим: слова и шаги появляются сразу, а не после
                     // полного круга. Результаты инструментов видны в ленте
                     // в тот же момент, когда выполнены.
-                    let thinkBase = self.messages.last?.thinking ?? ""
+                    let thinkBase = self.replyMessage(at: position)?.thinking ?? ""
                     reply = try await complete(systemExtra: systemExtra, extraTurns: turns,
                                                toolsEnabled: toolsEnabled,
+                                               chatID: position.0,
                                                onLive: { liveText, liveThink in
                         self.patch(at: position) { msg in
                             if !liveText.isEmpty { msg.progress = liveText }
@@ -537,7 +563,7 @@ final class AppStore: ObservableObject {
                           Self.looksLikeToolsRejection(detail) else { throw error }
                     toolsEnabled = false
                     reply = try await complete(systemExtra: systemExtra, extraTurns: [],
-                                               toolsEnabled: false)
+                                               toolsEnabled: false, chatID: position.0)
                 }
             } catch let error as APIError {
                 if case .badResponse = error {
@@ -673,7 +699,7 @@ final class AppStore: ObservableObject {
                 // ── вызов пользовательского инструмента ──
                 if let custom = (customTools + manifestTools).first(where: { $0.name == call.tool }) {
                     agentActivity = "инструмент: " + custom.name
-                    let output = await runCustomTool(custom, args: call.args)
+                    let output = await runCustomTool(custom, args: call.args, workspace: workspace)
                     executed += 1
                     let firstLine = output.split(separator: "\n").first.map(String.init) ?? "готово"
                     let step = AgentStep(
@@ -766,16 +792,16 @@ final class AppStore: ObservableObject {
 
             // обновляем картину проекта для следующего круга
             systemExtra = AgentProtocol.systemPrompt(
-                project: activeChat?.displayTitle ?? "проект",
+                project: projectTitle,
                 outline: WorkspaceService.outline(workspace),
                 canRun: false
             )
         }
 
         // итог: пусто не оставляем никогда
-        let steps = self.messages.last?.steps.count ?? 0
+        let steps = self.replyMessage(at: position)?.steps.count ?? 0
         if finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let progress = self.messages.last?.progress,
+           let progress = self.replyMessage(at: position)?.progress,
            !progress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             finalText = progress
             self.patch(at: position) { $0.text = progress }
@@ -820,7 +846,8 @@ final class AppStore: ObservableObject {
                 systemExtra: system + "\n\nФайлы проекта:\n" + WorkspaceService.outline(workspace),
                 extraTurns: turns,
                 toolsEnabled: true,
-                model: model
+                model: model,
+                chatID: activeChatID
             )
 
             let parsed = AgentProtocol.parse(reply.text, workspace: workspace)
@@ -925,10 +952,11 @@ final class AppStore: ObservableObject {
     /// Протокол AgentChat Tools v2: один инструмент — четыре исполнителя.
     /// python: args-dict + print · js: args-объект + console.log ·
     /// shell: команды мини-ОС с {{подстановкой}} · http: запрос на url.
-    private func runCustomTool(_ tool: CustomTool, args: [String: String]) async -> String {
+    private func runCustomTool(_ tool: CustomTool, args: [String: String],
+                               workspace: String? = nil) async -> String {
         let jsArgs = (try? JSONSerialization.data(withJSONObject: args, options: [.sortedKeys]))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        let workspace = activeChat?.workspaceID ?? ""
+        let workspace = workspace ?? activeChat?.workspaceID ?? ""
         switch tool.runtime.lowercased() {
         case "js", "javascript":
             return await python.runJS("const args = \(jsArgs);\n" + tool.code)
@@ -1125,6 +1153,7 @@ final class AppStore: ObservableObject {
     private func complete(systemExtra: String, extraTurns: [WireMessage],
                           toolsEnabled: Bool = true,
                           model: String? = nil,
+                          chatID: UUID? = nil,
                           onLive: ((String, String) -> Void)? = nil) async throws -> AgentReply {
         if demoMode || !settings.isConfigured {
             let text = Demo.agentReply(hasProject: !(activeChat?.workspaceID.map {
@@ -1133,7 +1162,7 @@ final class AppStore: ObservableObject {
             return AgentReply(text: text, raw: text, id: nil)
         }
 
-        var turns = requestMessages(systemExtra: systemExtra, includeAssistantPlaceholder: false)
+        var turns = requestMessages(systemExtra: systemExtra, includeAssistantPlaceholder: false, chatID: chatID)
         turns.append(contentsOf: extraTurns)
 
         tokensIn += Self.approxTokens(turns.map { message in
@@ -1378,7 +1407,8 @@ final class AppStore: ObservableObject {
 
     // ── Транспорт ────────────────────────────────────────────
     private func requestMessages(systemExtra: String?,
-                                 includeAssistantPlaceholder: Bool = true) -> [WireMessage] {
+                                 includeAssistantPlaceholder: Bool = true,
+                                 chatID: UUID? = nil) -> [WireMessage] {
         var out: [WireMessage] = []
         var system = settings.systemPrompt.trimmingCharacters(in: .whitespaces)
         if let extra = systemExtra, !extra.isEmpty {
@@ -1391,7 +1421,8 @@ final class AppStore: ObservableObject {
         // каждый раз, но не всю и не целиком. Последние 40 сообщений,
         // каждое не длиннее 8000 символов — старые гигантские ответы
         // не должны съедать каждый запрос заново.
-        let visible = includeAssistantPlaceholder ? messages : messages.dropLast()
+        let source = chatID.flatMap { id in chats.first { $0.id == id }?.messages } ?? messages
+        let visible = includeAssistantPlaceholder ? source : source.dropLast()
         for m in visible.suffix(40) where !m.isError && (!m.isEmpty || !m.attachments.isEmpty) {
             let text = m.text.count > 8_000 ? String(m.text.prefix(8_000)) + "\n… (обрезано для контекста)" : m.text
             if m.attachments.isEmpty {
@@ -1428,14 +1459,21 @@ final class AppStore: ObservableObject {
     }
 
     // ── Правка сообщений ─────────────────────────────────────
-    private func patch(at position: (Int, Int), _ change: (inout ChatMessage) -> Void) {
-        let (chatIndex, msgIndex) = position
-        guard chats.indices.contains(chatIndex),
-              chats[chatIndex].messages.indices.contains(msgIndex) else { return }
+    /// Патч сообщения по ID чата и сообщения: индексы «плывут» при
+    /// создании/удалении чатов, а фоновая генерация обязана писать
+    /// ровно в свой чат, даже если пользователь давно в другом.
+    private func patch(at position: (UUID, UUID), _ change: (inout ChatMessage) -> Void) {
+        guard let chatIndex = chats.firstIndex(where: { $0.id == position.0 }),
+              let msgIndex = chats[chatIndex].messages.firstIndex(where: { $0.id == position.1 }) else { return }
         change(&chats[chatIndex].messages[msgIndex])
     }
 
-    private func appendSuffix(_ suffix: String, at position: (Int, Int)) {
+    private func replyMessage(at position: (UUID, UUID)) -> ChatMessage? {
+        guard let chat = chats.first(where: { $0.id == position.0 }) else { return nil }
+        return chat.messages.first { $0.id == position.1 }
+    }
+
+    private func appendSuffix(_ suffix: String, at position: (UUID, UUID)) {
         patch(at: position) { $0.text += suffix }
     }
 
