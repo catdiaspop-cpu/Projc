@@ -31,6 +31,8 @@ struct AgentStep: Identifiable, Codable, Equatable {
         case shell
         /// JavaScript
         case js
+        /// GitHub: репозитории, файлы, Actions
+        case github
     }
 
     var id = UUID()
@@ -61,6 +63,7 @@ struct AgentStep: Identifiable, Codable, Equatable {
         case .fetch: return "doc.text.magnifyingglass"
         case .shell: return "terminal"
         case .js: return "chevron.left.forwardslash.chevron.right"
+        case .github: return "arrow.triangle.branch"
         case .error: return "exclamationmark.triangle"
         }
     }
@@ -85,6 +88,7 @@ struct AgentStep: Identifiable, Codable, Equatable {
         case .fetch: return "страница"
         case .shell: return "оболочка"
         case .js: return "js"
+        case .github: return "github"
         case .error: return "ошибка"
         }
     }
@@ -137,6 +141,9 @@ enum AgentProtocol {
         "python", "py", "define_tool",
         "web_search", "web", "поиск_в_сети", "web_fetch", "fetch", "shell", "sh", "js", "javascript",
         "append", "дописать",
+        "gh_me", "gh_repos", "gh_repo", "gh_list", "gh_read", "gh_write", "gh_delete",
+        "gh_branches", "gh_commits", "gh_workflows", "gh_runs", "gh_run", "gh_rerun",
+        "gh_rerun_failed", "gh_failures", "gh_issues", "gh_issue", "gh_prs", "github",
     ]
 
     static func isKnownTool(_ tool: String) -> Bool { knownTools.contains(tool.lowercased()) }
@@ -288,6 +295,61 @@ enum AgentProtocol {
         ToolSpec(name: "append", description: "Дописать текст в конец файла, не перезаписывая его",
                  parameters: [.init(name: "path", description: nil, required: true),
                               .init(name: "content", description: "что дописать", required: true)]),
+        ToolSpec(name: "gh_me", description: "GitHub: под каким аккаунтом вошли",
+                 parameters: []),
+        ToolSpec(name: "gh_repos", description: "GitHub: мои репозитории",
+                 parameters: []),
+        ToolSpec(name: "gh_repo", description: "GitHub: информация о репозитории",
+                 parameters: [.init(name: "repo", description: "owner/name, пусто — репозиторий из настроек", required: false)]),
+        ToolSpec(name: "gh_list", description: "GitHub: файлы папки в репозитории",
+                 parameters: [.init(name: "repo", description: "owner/name", required: false),
+                              .init(name: "path", description: "папка, пусто — корень", required: false),
+                              .init(name: "ref", description: "ветка или sha", required: false)]),
+        ToolSpec(name: "gh_read", description: "GitHub: прочитать файл из репозитория",
+                 parameters: [.init(name: "repo", description: "owner/name", required: false),
+                              .init(name: "path", description: nil, required: true),
+                              .init(name: "ref", description: "ветка или sha", required: false)]),
+        ToolSpec(name: "gh_write", description: "GitHub: создать/обновить файл (это сразу коммит)",
+                 parameters: [.init(name: "repo", description: "owner/name", required: false),
+                              .init(name: "path", description: nil, required: true),
+                              .init(name: "content", description: "содержимое файла целиком", required: true),
+                              .init(name: "message", description: "сообщение коммита", required: false),
+                              .init(name: "branch", description: "ветка", required: false)]),
+        ToolSpec(name: "gh_delete", description: "GitHub: удалить файл (коммит)",
+                 parameters: [.init(name: "repo", description: "owner/name", required: false),
+                              .init(name: "path", description: nil, required: true),
+                              .init(name: "message", description: "сообщение коммита", required: false),
+                              .init(name: "branch", description: "ветка", required: false)]),
+        ToolSpec(name: "gh_branches", description: "GitHub: ветки репозитория",
+                 parameters: [.init(name: "repo", description: "owner/name", required: false)]),
+        ToolSpec(name: "gh_commits", description: "GitHub: последние коммиты",
+                 parameters: [.init(name: "repo", description: "owner/name", required: false),
+                              .init(name: "branch", description: "ветка", required: false)]),
+        ToolSpec(name: "gh_workflows", description: "GitHub: список Actions workflow (id нужен для gh_run)",
+                 parameters: [.init(name: "repo", description: "owner/name", required: false)]),
+        ToolSpec(name: "gh_runs", description: "GitHub: последние запуски Actions со статусами",
+                 parameters: [.init(name: "repo", description: "owner/name", required: false)]),
+        ToolSpec(name: "gh_run", description: "GitHub: запустить workflow (workflow_dispatch). workflow — id или имя файла из gh_workflows",
+                 parameters: [.init(name: "repo", description: "owner/name", required: false),
+                              .init(name: "workflow", description: "id или файл, например ios.yml", required: true),
+                              .init(name: "ref", description: "ветка, по умолчанию main", required: false)]),
+        ToolSpec(name: "gh_rerun", description: "GitHub: перезапустить прогон Actions целиком",
+                 parameters: [.init(name: "repo", description: "owner/name", required: false),
+                              .init(name: "run_id", description: "id прогона из gh_runs", required: true)]),
+        ToolSpec(name: "gh_rerun_failed", description: "GitHub: перезапустить только упавшие jobs прогона",
+                 parameters: [.init(name: "repo", description: "owner/name", required: false),
+                              .init(name: "run_id", description: "id прогона из gh_runs", required: true)]),
+        ToolSpec(name: "gh_failures", description: "GitHub: разобрать падение прогона: jobs, упавшие шаги, аннотации. Смотри это ПЕРЕД правками",
+                 parameters: [.init(name: "repo", description: "owner/name", required: false),
+                              .init(name: "run_id", description: "id прогона из gh_runs", required: true)]),
+        ToolSpec(name: "gh_issues", description: "GitHub: открытые issues",
+                 parameters: [.init(name: "repo", description: "owner/name", required: false)]),
+        ToolSpec(name: "gh_issue", description: "GitHub: создать issue",
+                 parameters: [.init(name: "repo", description: "owner/name", required: false),
+                              .init(name: "title", description: nil, required: true),
+                              .init(name: "body", description: nil, required: false)]),
+        ToolSpec(name: "gh_prs", description: "GitHub: открытые pull requests",
+                 parameters: [.init(name: "repo", description: "owner/name", required: false)]),
         ToolSpec(name: "define_tool", description: "Создать новый инструмент (протокол AgentChat Tools v2) и вызывать его по имени. runtime: python (args-dict, print), js (args, console.log), shell (команды мини-ОС, подстановка {{аргумент}}), http (запрос на url с {{аргумент}}, code — тело запроса)",
                  parameters: [.init(name: "name", description: "имя инструмента, латиницей без пробелов", required: true),
                               .init(name: "description", description: "что делает инструмент", required: true),
@@ -321,6 +383,10 @@ enum AgentProtocol {
         8. Факты, новости, документация — web_search (DuckDuckGo), страницу целиком — web_fetch.
            Не выдумывай то, что можно проверить поиском.
         9. Быстрые команды по проекту — shell (ls/cat/grep/find), вычисления без Python — js.
+        9б. GitHub (если подключён): gh_* — репозитории, файлы (gh_write = коммит),
+           Actions: gh_runs смотреть, gh_failures разбирать ПЕРЕД правками,
+           gh_run запускать, gh_rerun_failed перезапускать упавшее.
+           Цикл починки CI: gh_failures → gh_read → gh_write → gh_runs.
         10. Вызывай ТОЛЬКО инструменты из списка. Не выдумывай имён вроде
            run_hello: такого инструмента нет, получишь ошибку.
         11. Свои инструменты — протокол AgentChat Tools v2:

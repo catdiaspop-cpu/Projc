@@ -27,6 +27,8 @@ struct ToolsScreen: View {
               detail: "находит строку во всех файлах и показывает номер строки", tint: Theme.accent),
         .init(icon: "square.and.pencil", title: "Точечные правки",
               detail: "replace меняет только нужный фрагмент", tint: Theme.accent),
+        .init(icon: "arrow.triangle.branch", title: "GitHub",
+              detail: "репозитории, файлы=коммиты, Actions: запуск, перезапуск, разбор падений, issues, PR", tint: Theme.accent),
         .init(icon: "globe", title: "Веб-поиск DuckDuckGo",
               detail: "новости, факты, документация — мгновенно и без ключа", tint: Theme.mint),
         .init(icon: "doc.text.magnifyingglass", title: "Чтение страниц",

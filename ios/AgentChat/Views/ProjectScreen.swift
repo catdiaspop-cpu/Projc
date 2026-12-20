@@ -34,10 +34,6 @@ struct ProjectScreen: View {
             .navigationTitle(store.activeChat?.displayTitle ?? "Проект")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Закрыть") { dismiss() }
-                        .foregroundStyle(Theme.textDim)
-                }
                 ToolbarItem(placement: .confirmationAction) {
                     Menu {
                         Button {

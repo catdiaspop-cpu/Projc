@@ -334,31 +334,37 @@ struct TopBar: View {
             }
             .buttonStyle(.plain)
 
-            // модель
+            // бренд + модель: плашка-болт, под именем — токены
             Button(action: onSettings) {
-                HStack(spacing: 6) {
-                    Text(store.settings.model.isEmpty ? "модель" : store.settings.model)
-                        .font(.system(size: 15.5, weight: .medium))
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Theme.textMute)
+                HStack(spacing: 9) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Theme.accentGradient)
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(Color(hex: 0x131603))
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 5) {
+                            Text(store.settings.model.isEmpty ? "модель" : store.settings.model)
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(Theme.textMute)
+                        }
+                        Text((store.activeChat?.isAgent ?? false) ? "агент · проект и GitHub" : "чат · быстрый ответ")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(Theme.textMute)
+                    }
                 }
-                .padding(.horizontal, 4)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .contextMenu {
                 Button { onSettings() } label: { Label("Настройки", systemImage: "gearshape") }
-            }
-            .overlay(alignment: .bottomLeading) {
-                if store.tokensIn + store.tokensOut > 0 {
-                    Text(tokenLabel)
-                        .font(.system(size: 8.5, design: .monospaced))
-                        .foregroundStyle(Theme.textMute)
-                        .offset(y: 9)
-                }
             }
 
             Spacer(minLength: 4)
@@ -419,11 +425,11 @@ struct ModeSwitch: View {
         } label: {
             Text(title)
                 .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(active ? .white : Theme.textDim)
+                .foregroundStyle(active ? Color(hex: 0x131603) : Theme.textDim)
                 .padding(.horizontal, 20)
                 .frame(height: 32)
                 .background(
-                    Capsule().fill(active ? Theme.panelHigh : .clear)
+                    Capsule().fill(active ? Theme.accent : .clear)
                 )
         }
         .buttonStyle(.plain)
@@ -444,7 +450,7 @@ struct HeroBlock: View {
             ? [
                 ("Сделать сайт", "Сделай одностраничный сайт-визитку про кофейню: index.html со стилями внутри."),
                 ("Найти в сети", "Найди через web_search актуальную документацию по SwiftUI NavigationStack и коротко перескажи главное."),
-                ("Лендинг", "Сделай лендинг продукта: заголовок, три преимущества, кнопка. Один index.html."),
+                ("GitHub Actions", "Посмотри через gh_runs последние запуски Actions в моём репозитории, упавшие разбери через gh_failures и предложи правки."),
                 ("Посчитать", "Через python посчитай, сколько будет 17% годовых на 250000 за 3 года с ежемесячной капитализацией."),
               ]
             : Demo.suggestions
@@ -471,14 +477,36 @@ struct HeroBlock: View {
 
             Spacer(minLength: 40)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(suggestions, id: \.0) { title, prompt in
-                        ChipView(title: title) { onSuggestion(prompt) }
+            // карточки действий сеткой 2×2 — как стартовый экран продукта,
+            // а не лента случайных чипов
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
+                ForEach(suggestions, id: \.0) { title, prompt in
+                    Button {
+                        Haptics.tap()
+                        onSuggestion(prompt)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: suggestionIcon(title))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.accent)
+                            Text(title)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(height: 46)
+                        .background(
+                            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                .fill(Theme.panel)
+                                .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(Theme.strokeSoft, lineWidth: 1))
+                        )
                     }
+                    .buttonStyle(PressableStyle())
                 }
-                .padding(.horizontal, 4)
             }
+            .padding(.horizontal, 2)
             .padding(.bottom, 4)
 
             if isAgent {
@@ -524,6 +552,17 @@ struct HeroBlock: View {
         }
         .frame(maxWidth: .infinity)
         .frame(minHeight: 380)
+    }
+
+    private func suggestionIcon(_ title: String) -> String {
+        switch title {
+        case "Сделать сайт": return "globe"
+        case "Найти в сети": return "magnifyingglass"
+        case "GitHub Actions": return "arrow.triangle.branch"
+        case "Посчитать": return "function"
+        case "Лендинг": return "rectangle.on.rectangle"
+        default: return "sparkles"
+        }
     }
 
     private var headline: String {
@@ -642,9 +681,9 @@ struct Composer: View {
             .padding(.trailing, 4)
             .padding(.vertical, 4)
             .background(
-                Capsule().fill(Theme.panel)
+                RoundedRectangle(cornerRadius: 26, style: .continuous).fill(Theme.panel)
                     .overlay(
-                        Capsule().strokeBorder(
+                        RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(
                             focused.wrappedValue ? Theme.accent.opacity(0.5) : Theme.strokeSoft,
                             lineWidth: 1
                         )

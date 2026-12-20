@@ -87,6 +87,8 @@ struct Settings: Codable, Equatable {
     var temperature: Double = 0.7
     /// предел ответа в токенах: до 128k, если модель столько держит
     var maxTokens: Int = 8192
+    /// GitHub: репозиторий по умолчанию вида owner/name (токен — в Keychain)
+    var githubRepo: String = ""
 
     var isConfigured: Bool {
         !apiKey.trimmingCharacters(in: .whitespaces).isEmpty && hasValidURL
@@ -130,6 +132,7 @@ struct Settings: Codable, Equatable {
         activeProviderID = (try? c.decode(String.self, forKey: .activeProviderID)) ?? defaults.activeProviderID
         temperature = (try? c.decode(Double.self, forKey: .temperature)) ?? defaults.temperature
         maxTokens = (try? c.decode(Int.self, forKey: .maxTokens)) ?? defaults.maxTokens
+        githubRepo = (try? c.decode(String.self, forKey: .githubRepo)) ?? ""
     }
 }
 

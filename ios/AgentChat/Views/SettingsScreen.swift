@@ -23,6 +23,10 @@ struct SettingsScreen: View {
     @State private var showTools = false
     @State private var modelQuery = ""
     @State private var showProviders = false
+    @State private var ghToken = ""
+    @State private var ghRepo = ""
+    @State private var ghNote: String?
+    @State private var ghChecking = false
 
     var body: some View {
         NavigationStack {
@@ -98,6 +102,7 @@ struct SettingsScreen: View {
                     .buttonStyle(PressableStyle(scale: 0.99))
 
                     connectionSection
+                    githubSection
                     generationSection
                     behaviorSection
                     appearanceSection
@@ -141,6 +146,8 @@ struct SettingsScreen: View {
             }
             .onDisappear { store.flushSettings() }
             .onAppear {
+                ghToken = store.githubToken
+                ghRepo = store.settings.githubRepo
                 baseURL = store.settings.baseURL
                 apiKey = store.settings.apiKey
                 model = store.settings.model
@@ -413,6 +420,47 @@ struct SettingsScreen: View {
     }
 
     // ── Параметры ответа ─────────────────────────────────────
+    private var githubSection: some View {
+        section("GitHub") {
+            field("Personal Access Token", hint: "права repo + workflow; хранится в Keychain") {
+                SecureField("ghp_… или github_pat_…", text: $ghToken)
+                    .field()
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            field("Репозиторий по умолчанию", hint: "агент сможет работать и с другими — этот подставится сам") {
+                TextField("owner/name", text: $ghRepo)
+                    .field()
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            Button {
+                Haptics.tap()
+                store.saveGitHub(token: ghToken, repo: ghRepo)
+                ghChecking = true
+                Task {
+                    ghNote = await store.github.me()
+                    ghChecking = false
+                }
+            } label: {
+                Label(ghChecking ? "Проверяю…" : "Сохранить и проверить", systemImage: "checkmark.circle")
+            }
+            .buttonStyle(GhostButtonStyle())
+            .disabled(ghChecking)
+
+            if let ghNote {
+                Text(ghNote)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(ghNote.hasPrefix("ОШИБКА") ? Theme.rose : Theme.mint)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Агент получит инструменты gh_*: файлы репозитория (правка = коммит), Actions (запуск, перезапуск, разбор падений), issues и PR.")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.textMute)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private var generationSection: some View {
         section("Ответ модели") {
             field("Температура", hint: temperatureHint) {
@@ -698,6 +746,7 @@ struct SettingsScreen: View {
         next.model = pickedModel.isEmpty ? (store.models.first ?? KnownModels.fallback[0]) : pickedModel
         next.systemPrompt = systemPrompt
         store.settings = next
+        store.saveGitHub(token: ghToken, repo: ghRepo)
         store.syncActiveProviderFields()
         store.flushSettings()
         Haptics.success()

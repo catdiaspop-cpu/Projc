@@ -528,6 +528,7 @@ struct AgentStepsView: View {
             case .fetch: return "страниц \(n)"
             case .shell: return "команд \(n)"
             case .js: return "js \(n)"
+            case .github: return "github \(n)"
             case .search: return "поиск \(n)"
             case .stats: return "статистика \(n)"
             default: return nil
@@ -557,6 +558,7 @@ struct AgentStepsView: View {
         case .delegate, .custom: return Theme.accent2
         case .web, .fetch: return Theme.mint
         case .shell, .js: return Theme.amber
+        case .github: return Theme.accent
         default: return Theme.textDim
         }
     }

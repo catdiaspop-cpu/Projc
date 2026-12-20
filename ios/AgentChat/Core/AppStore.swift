@@ -34,6 +34,20 @@ final class AppStore: ObservableObject {
     @Published var console: [ConsoleEntry] = []
     /// Движок Python внутри WKWebView (Pyodide).
     let python = PythonBridge.shared
+
+    /// GitHub PAT (Keychain) и готовый клиент под него.
+    @Published var githubToken: String = ""
+    var github: GitHubService {
+        GitHubService(token: githubToken, defaultRepo: settings.githubRepo)
+    }
+    func saveGitHub(token: String, repo: String) {
+        githubToken = token.trimmingCharacters(in: .whitespaces)
+        Keychain.set(githubToken, for: Keys.githubAccount)
+        var next = settings
+        next.githubRepo = repo.trimmingCharacters(in: .whitespaces)
+        settings = next
+        flushSettings()
+    }
     /// Последние символы сырого ответа шлюза — для честной ошибки.
     private var lastRawSnippet: String?
     /// Сколько секунд занял последний ответ — для плашки «think».
@@ -50,6 +64,7 @@ final class AppStore: ObservableObject {
         static let active = "agentchat.active.v2"
         static let cfg = "agentchat.settings.v2"
         static let keychainAccount = "agentrouter-key"
+        static let githubAccount = "github-token"
         static let tools = "agentchat.tools.v1"
         static let modelsCache = "agentchat.models.cache.v1"
     }
@@ -62,6 +77,7 @@ final class AppStore: ObservableObject {
         }
         loaded.apiKey = Keychain.get(Keys.keychainAccount)
         self.settings = loaded
+        self.githubToken = Keychain.get(Keys.githubAccount)
         self.lastPersisted = loaded
 
         if let data = UserDefaults.standard.data(forKey: Keys.chats),
@@ -670,6 +686,18 @@ final class AppStore: ObservableObject {
                     continue
                 }
 
+                // ── GitHub: репозитории, файлы, Actions ──
+                if call.tool.hasPrefix("gh_") || call.tool == "github" {
+                    agentActivity = "github: " + call.tool
+                    let output = await runGitHub(call)
+                    executed += 1
+                    let step = AgentStep(kind: .github, target: call.tool,
+                                         result: output.hasPrefix("ОШИБКА") ? "ошибка" : String(output.split(separator: "\n").first.map(String.init)?.prefix(48) ?? "готово"))
+                    self.patch(at: position) { $0.steps.append(step) }
+                    results.append(.toolResult(id: call.id, content: Self.clip(output, 6_000)))
+                    continue
+                }
+
                 // ── веб-поиск DuckDuckGo: мгновенно, без ключа ──
                 if call.tool == "web_search" || call.tool == "web" || call.tool == "поиск_в_сети" {
                     let query = call.args["query"] ?? call.args["q"] ?? ""
@@ -1038,6 +1066,48 @@ final class AppStore: ObservableObject {
 
     static func clip(_ text: String, _ limit: Int) -> String {
         text.count > limit ? String(text.prefix(limit)) + "\n… (сокращено)" : text
+    }
+
+    /// Исполнитель GitHub-инструментов: один вход для всех gh_*.
+    func runGitHub(_ call: AgentProtocol.Call) async -> String {
+        let gh = github
+        guard gh.configured else {
+            return "ОШИБКА: GitHub не подключён. Введи Personal Access Token в Настройках → GitHub (права repo + workflow)."
+        }
+        let repo = call.args["repo"]
+        switch call.tool {
+        case "gh_me": return await gh.me()
+        case "gh_repos": return await gh.repos()
+        case "gh_repo": return await gh.repoInfo(repo)
+        case "gh_list": return await gh.list(repo, path: call.args["path"] ?? "", ref: call.args["ref"])
+        case "gh_read": return await gh.read(repo, path: call.args["path"] ?? "", ref: call.args["ref"])
+        case "gh_write":
+            guard let path = call.args["path"] else { return "ОШИБКА: не указан path" }
+            return await gh.write(repo, path: path, content: call.args["content"] ?? "",
+                                  message: call.args["message"] ?? "", branch: call.args["branch"])
+        case "gh_delete":
+            guard let path = call.args["path"] else { return "ОШИБКА: не указан path" }
+            return await gh.delete(repo, path: path, message: call.args["message"] ?? "", branch: call.args["branch"])
+        case "gh_branches": return await gh.branches(repo)
+        case "gh_commits": return await gh.commits(repo, branch: call.args["branch"])
+        case "gh_workflows": return await gh.workflows(repo)
+        case "gh_runs": return await gh.runs(repo)
+        case "gh_run":
+            return await gh.dispatch(repo, workflow: call.args["workflow"] ?? call.args["workflow_id"] ?? "",
+                                     ref: call.args["ref"] ?? call.args["branch"] ?? "")
+        case "gh_rerun":
+            return await gh.rerun(repo, runID: call.args["run_id"] ?? call.args["id"] ?? "", failedOnly: false)
+        case "gh_rerun_failed":
+            return await gh.rerun(repo, runID: call.args["run_id"] ?? call.args["id"] ?? "", failedOnly: true)
+        case "gh_failures":
+            return await gh.failures(repo, runID: call.args["run_id"] ?? call.args["id"] ?? "")
+        case "gh_issues": return await gh.issues(repo)
+        case "gh_issue":
+            return await gh.createIssue(repo, title: call.args["title"] ?? "", body: call.args["body"] ?? "")
+        case "gh_prs": return await gh.pullRequests(repo)
+        default:
+            return "ОШИБКА: неизвестный GitHub-инструмент \(call.tool). Доступны gh_me, gh_repos, gh_repo, gh_list, gh_read, gh_write, gh_delete, gh_branches, gh_commits, gh_workflows, gh_runs, gh_run, gh_rerun, gh_rerun_failed, gh_failures, gh_issues, gh_issue, gh_prs."
+        }
     }
 
     /// Шлюз ругается на поле tools / functions, а не на сам запрос.
