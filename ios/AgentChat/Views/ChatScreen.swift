@@ -18,10 +18,11 @@ struct ChatScreen: View {
     let onSettings: () -> Void
     let onChats: () -> Void
     var onProject: () -> Void = {}
+    var onHub: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 0) {
-            TopBar(onChats: onChats, onSettings: onSettings, onProject: onProject)
+            TopBar(onChats: onChats, onSettings: onSettings, onProject: onProject, onHub: onHub)
             messageList
             Composer(
                 draft: $draft,
@@ -312,8 +313,15 @@ struct TopBar: View {
     let onChats: () -> Void
     let onSettings: () -> Void
     var onProject: () -> Void = {}
+    var onHub: () -> Void = {}
 
     private var isAgent: Bool { store.activeChat?.isAgent ?? false }
+
+    /// Короткое имя модели: без префикса провайдера, чтобы не резалось.
+    private var shortModel: String {
+        let raw = store.settings.model.isEmpty ? "модель" : store.settings.model
+        return raw.split(separator: "/").last.map(String.init) ?? raw
+    }
 
     private var tokenLabel: String {
         func short(_ n: Int) -> String {
@@ -347,7 +355,7 @@ struct TopBar: View {
                     }
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 5) {
-                            Text(store.settings.model.isEmpty ? "модель" : store.settings.model)
+                            Text(shortModel)
                                 .font(.system(size: 14.5, weight: .semibold))
                                 .foregroundStyle(Theme.text)
                                 .lineLimit(1)
@@ -379,6 +387,16 @@ struct TopBar: View {
                 }
                 .buttonStyle(.plain)
             }
+
+            // Пульт: системы и подключения
+            Button(action: onHub) {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(Theme.panel))
+            }
+            .buttonStyle(.plain)
 
             Button {
                 Haptics.tap()
@@ -458,9 +476,17 @@ struct HeroBlock: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: 40)
+            Spacer(minLength: 24)
 
-            OrbView(size: 74, tint: isAgent ? Theme.accent2 : Theme.accent)
+            ZStack {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Theme.accentGradient)
+                    .frame(width: 58, height: 58)
+                    .shadow(color: Theme.accent.opacity(0.35), radius: 18, y: 6)
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundStyle(Color(hex: 0x131603))
+            }
 
             Text(headline)
                 .font(.system(size: 30, weight: .regular))
@@ -475,7 +501,18 @@ struct HeroBlock: View {
                 .padding(.top, 6)
                 .padding(.horizontal, 30)
 
-            Spacer(minLength: 40)
+            // статус систем одной строкой: видно, что машина готова
+            HStack(spacing: 6) {
+                statusChip(icon: "terminal.fill",
+                           text: store.python.ready ? "Python готов" : "Python не установлен",
+                           ok: store.python.ready)
+                statusChip(icon: "arrow.triangle.branch",
+                           text: store.github.configured ? "GitHub подключён" : "GitHub не подключён",
+                           ok: store.github.configured)
+            }
+            .padding(.top, 16)
+
+            Spacer(minLength: 22)
 
             // карточки действий сеткой 2×2 — как стартовый экран продукта,
             // а не лента случайных чипов
@@ -509,17 +546,6 @@ struct HeroBlock: View {
             .padding(.horizontal, 2)
             .padding(.bottom, 4)
 
-            if isAgent {
-                HStack(spacing: 6) {
-                    Image(systemName: "folder")
-                        .font(.system(size: 10))
-                    Text("файлы проекта — в папке в шапке чата")
-                        .font(.system(size: 10.5))
-                }
-                .foregroundStyle(Theme.textMute)
-                .padding(.top, 8)
-            }
-
             if !isAgent {
                 Button {
                     Haptics.tap()
@@ -552,6 +578,18 @@ struct HeroBlock: View {
         }
         .frame(maxWidth: .infinity)
         .frame(minHeight: 380)
+    }
+
+    private func statusChip(icon: String, text: String, ok: Bool) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(ok ? Theme.mint : Theme.textMute).frame(width: 6, height: 6)
+            Image(systemName: icon).font(.system(size: 9.5))
+            Text(text).font(.system(size: 10.5, weight: .medium))
+        }
+        .foregroundStyle(Theme.textDim)
+        .padding(.horizontal, 10)
+        .frame(height: 26)
+        .background(Capsule().fill(Theme.panel).overlay(Capsule().strokeBorder(Theme.strokeSoft, lineWidth: 1)))
     }
 
     private func suggestionIcon(_ title: String) -> String {
